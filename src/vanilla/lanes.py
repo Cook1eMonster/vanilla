@@ -1,0 +1,412 @@
+"""Dynamic build lanes: queue parser, cross-platform build-chain runner, and lane watcher.
+
+Works with both Claude Code and Gemini CLI across Linux, WSL, macOS, and Windows.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import psutil
+
+from vanilla.agents.base import AgentRunRequest, RunMode
+from vanilla.agents.registry import get_backend
+from vanilla.config import AgentName, LaneConfig, VanillaConfig, vanilla_home
+from vanilla.metrics import metrics_db_path, record_run
+from vanilla.tools.librarian import BuiltinLibrarian
+
+QUEUE_LINE_RE = re.compile(
+    r"^- \[ \] (\S+)\s*\|\s*(build|check)\s*\|\s*([^\s:|]+)(?::([^\s|]+))?\s*\|\s*(.+)$"
+)
+DONE_LINE_RE = re.compile(r"^- \[[xX]\] ")
+ANY_OPEN_RE = re.compile(r"^- \[ \] ")
+
+
+@dataclass
+class QueueItem:
+    item_id: str
+    kind: str
+    model: str
+    effort: str
+    description: str
+    is_hold: bool = False
+
+
+def parse_queue(queue_path: Path) -> tuple[list[QueueItem], int, int]:
+    """Return (open_items, done_count, malformed_open_count)."""
+    if not queue_path.exists():
+        return [], 0, 0
+    text = queue_path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+    items: list[QueueItem] = []
+    done = 0
+    malformed = 0
+    for line in text.splitlines():
+        if DONE_LINE_RE.match(line):
+            done += 1
+            continue
+        m = QUEUE_LINE_RE.match(line)
+        if m:
+            item_id = m.group(1)
+            model = m.group(3)
+            effort = m.group(4) or ""
+            items.append(
+                QueueItem(
+                    item_id=item_id,
+                    kind=m.group(2),
+                    model="" if model == "default" else model,
+                    effort=effort,
+                    description=m.group(5).strip(),
+                    is_hold=(item_id.upper() == "HOLD"),
+                )
+            )
+        elif ANY_OPEN_RE.match(line):
+            if line.strip().upper().startswith("- [ ] HOLD"):
+                items.append(
+                    QueueItem(
+                        item_id="HOLD",
+                        kind="check",
+                        model="",
+                        effort="",
+                        description=line.strip(),
+                        is_hold=True,
+                    )
+                )
+            else:
+                malformed += 1
+    return items, done, malformed
+
+
+def _git(folder: Path, *args: str) -> tuple[int, str]:
+    try:
+        proc = subprocess.run(
+            ["git", "--no-optional-locks", "-C", str(folder), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+        return proc.returncode, (proc.stdout or proc.stderr or "").strip()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 1, str(exc)
+
+
+def logs_dir(home: Path | None = None) -> Path:
+    d = (home or vanilla_home()) / "logs" / "lanes"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def gave_up_file(lane_name: str, home: Path | None = None) -> Path:
+    return logs_dir(home) / f"gave-up-{lane_name}.txt"
+
+
+def lane_status(cfg: VanillaConfig, lane: LaneConfig, home: Path | None = None) -> dict[str, Any]:
+    folder = Path(lane.folder).expanduser()
+    exists = folder.is_dir()
+    branch = "?"
+    dirty_count = 0
+    stop_chain = False
+    open_items: list[QueueItem] = []
+    done_count = 0
+    malformed = 0
+
+    if exists:
+        rc, out = _git(folder, "rev-parse", "--abbrev-ref", "HEAD")
+        if rc == 0:
+            branch = out
+        rc2, status_out = _git(folder, "status", "--porcelain")
+        if rc2 == 0:
+            dirty_count = len([ln for ln in status_out.splitlines() if ln.strip()])
+        stop_chain = (folder / "STOP-CHAIN").exists()
+        open_items, done_count, malformed = parse_queue(folder / lane.queue_file)
+
+    gfile = gave_up_file(lane.name, home)
+    gave_up_item = gfile.read_text(encoding="utf-8").strip() if gfile.exists() else ""
+
+    return {
+        "name": lane.name,
+        "weight": lane.weight,
+        "enabled": lane.enabled,
+        "agent": cfg.effective_agent(lane.agent).value,
+        "folder": str(folder),
+        "folder_exists": exists,
+        "branch": branch,
+        "dirty_files": dirty_count,
+        "stop_chain": stop_chain,
+        "gave_up_item": gave_up_item,
+        "queue_file": lane.queue_file,
+        "open_count": len(open_items),
+        "done_count": done_count,
+        "malformed_lines": malformed,
+        "next_item": open_items[0].item_id if open_items else "",
+        "next_is_hold": open_items[0].is_hold if open_items else False,
+    }
+
+
+def _interruptible_sleep(seconds: int, stop_file: Path) -> bool:
+    """Sleep in 1-second slices (up to `seconds`), returning True early if STOP-CHAIN appears."""
+    slept = 0
+    while slept < seconds:
+        if stop_file.exists():
+            return True
+        step = min(15, seconds - slept)
+        time.sleep(step)
+        slept += step
+    return stop_file.exists()
+
+
+def run_lane(
+    cfg: VanillaConfig,
+    lane_name: str,
+    *,
+    once: bool = False,
+    max_items: int = 30,
+    agent_override: AgentName | None = None,
+    dry_run: bool = False,
+    home: Path | None = None,
+    log_fn: Any = print,
+) -> int:
+    """Execute the build chain for one lane.
+
+    Exit codes:
+      0 — queue finished, `--once`, or `--max` reached cleanly
+      2 — human intervention required (STOP-CHAIN, dirty tree, HOLD, CHAIN-STOP, gave-up)
+    """
+    lane = cfg.get_lane(lane_name)
+    if not lane:
+        log_fn(f"Lane '{lane_name}' not found.")
+        return 2
+    if not lane.enabled:
+        log_fn(f"Lane '{lane_name}' is disabled.")
+        return 2
+
+    folder = Path(lane.folder).expanduser()
+    if not folder.is_dir():
+        log_fn(f"Lane folder does not exist: {folder}")
+        return 2
+
+    resolved_home = home or vanilla_home()
+    agent_name = agent_override or cfg.effective_agent(lane.agent)
+    backend = get_backend(agent_name)
+    base_branch = cfg.project.default_branch if cfg.project else "main"
+    gfile = gave_up_file(lane.name, resolved_home)
+    stop_file = folder / "STOP-CHAIN"
+
+    workers = lane.test_workers or cfg.hardware.recommended_test_workers
+    last_item = ""
+    attempts = 0
+    exit_code = 0
+
+    for _ in range(max_items):
+        if stop_file.exists():
+            log_fn("STOP-CHAIN is present: stopping. Delete it to resume.")
+            exit_code = 2
+            break
+
+        rc, dirty = _git(folder, "status", "--porcelain")
+        if rc == 0 and dirty.strip():
+            log_fn(f"Uncommitted changes in {folder}: stopping so nothing is lost.")
+            exit_code = 2
+            break
+
+        if not dry_run and (folder / ".git").exists():
+            rc_co, out_co = _git(folder, "checkout", "--quiet", base_branch)
+            if rc_co != 0:
+                log_fn(f"Failed to checkout '{base_branch}': {out_co}")
+                exit_code = 2
+                break
+            _git(folder, "pull", "--quiet", "--ff-only")
+
+        # Best-effort Librarian refresh before starting the next item
+        if cfg.tools.librarian_mode == "builtin" and cfg.project and not dry_run:
+            try:
+                lib = BuiltinLibrarian(
+                    Path(cfg.project.path),
+                    resolved_home / "librarian" / f"{cfg.project.name}.sqlite",
+                    preset=cfg.behavior_preset(),
+                )
+                lib.refresh()
+            except Exception:
+                pass
+
+        qpath = folder / lane.queue_file
+        items, _done, malformed = parse_queue(qpath)
+        if not items:
+            if malformed:
+                log_fn(f"Malformed unticked line(s) in {qpath}: stopping.")
+                exit_code = 2
+            else:
+                log_fn(f"Lane '{lane.name}': queue is finished.")
+            break
+
+        nxt = items[0]
+        if nxt.is_hold:
+            log_fn(f"Lane '{lane.name}': reached HOLD line — paused cleanly.")
+            exit_code = 2
+            break
+
+        if gfile.exists() and gfile.read_text(encoding="utf-8").strip() == nxt.item_id:
+            log_fn(
+                f"Item '{nxt.item_id}' was previously given up on ({gfile}). Delete that file to retry."
+            )
+            exit_code = 2
+            break
+
+        if nxt.item_id == last_item:
+            attempts += 1
+        else:
+            last_item = nxt.item_id
+            attempts = 1
+
+        if attempts > lane.max_retries:
+            log_fn(f"Item '{nxt.item_id}' failed {lane.max_retries} attempts: giving up.")
+            gfile.write_text(nxt.item_id + "\n", encoding="utf-8")
+            exit_code = 2
+            break
+
+        model = nxt.model or lane.default_model
+        effort = nxt.effort or lane.default_effort
+        prompt = (
+            f"{cfg.tools.core_instruction}\n"
+            f"You are running one unattended step in Vanilla build lane '{lane.name}' on branch '{base_branch}'.\n"
+            f"Queue file: {lane.queue_file}. Item: {nxt.item_id} ({nxt.kind}).\n"
+            f"Task: {nxt.description}\n"
+            "Do ONLY this item. Never modify another lane's folder or queue. "
+            "Use the clock and calculator MCP tools for any time or math. "
+            "If you need a human decision, stop immediately and end your final line with: CHAIN-STOP: <question>"
+        )
+
+        ts_tag = datetime.now(UTC).strftime("%Y%m%d-%H%M")
+        log_path = logs_dir(resolved_home) / f"{ts_tag}-{lane.name}-{nxt.item_id}-{attempts}.log"
+        log_fn(
+            f"== [{lane.name}] {nxt.item_id} ({nxt.kind}) via {agent_name.value} "
+            f"{model or 'default'}{(':' + effort) if effort else ''} (attempt {attempts}/{lane.max_retries})"
+        )
+
+        req = AgentRunRequest(
+            prompt=prompt,
+            cwd=folder,
+            mode=RunMode.HEADLESS,
+            model=model,
+            effort=effort,
+            session_name=f"chain-{nxt.item_id}",
+            env_overrides={"PYTEST_WORKERS": str(workers)},
+            log_file=log_path,
+        )
+
+        if dry_run:
+            log_fn(f"[dry-run] Would execute: {' '.join(backend.build_command(req))}")
+            return 0
+
+        res = backend.run(req)
+        status = "success" if res.ok else ("stopped" if res.stop_question else "failed")
+        if cfg.metrics.enabled:
+            record_run(
+                lane=lane.name,
+                item=nxt.item_id,
+                kind=nxt.kind,
+                agent=agent_name.value,
+                model=model,
+                effort=effort,
+                duration_sec=res.duration_sec,
+                attempts=attempts,
+                status=status,
+                rate_limited=res.rate_limited,
+                stop_reason=res.stop_question or "",
+                context_window=cfg.metrics.context_window_tokens,
+                db_path=metrics_db_path(resolved_home),
+            )
+
+        if not res.ok:
+            wait_sec = lane.limit_wait_sec if res.rate_limited else lane.retry_wait_sec
+            why = "a rate/usage limit" if res.rate_limited else f"exit code {res.returncode}"
+            log_fn(f"Session ended with {why}. Waiting {wait_sec}s before retry. Log: {log_path}")
+            if _interruptible_sleep(wait_sec, stop_file):
+                log_fn("STOP-CHAIN appeared during wait: stopping.")
+                exit_code = 2
+                break
+            continue
+
+        if res.stop_question:
+            log_fn(f"CHAIN-STOP: {res.stop_question}")
+            exit_code = 2
+            break
+
+        if gfile.exists():
+            gfile.unlink(missing_ok=True)
+        if once:
+            break
+
+    return exit_code
+
+
+def check_lane_alerts(
+    cfg: VanillaConfig,
+    *,
+    min_free_ram_gb: float | None = None,
+    home: Path | None = None,
+) -> list[str]:
+    """Read-only check across all lanes for STOP-CHAIN, gave-up markers, recent CHAIN-STOP logs, and low RAM."""
+    resolved_home = home or vanilla_home()
+    alerts: list[str] = []
+
+    for lane in cfg.lanes:
+        st = lane_status(cfg, lane, home=resolved_home)
+        if not st["folder_exists"]:
+            alerts.append(f"MISSING  lane {lane.name}: folder {lane.folder} does not exist")
+            continue
+        if st["stop_chain"]:
+            alerts.append(f"STOP-CHAIN  lane {lane.name}: STOP-CHAIN present in {lane.folder}")
+        if st["gave_up_item"]:
+            alerts.append(f"GAVE-UP  lane {lane.name}: item '{st['gave_up_item']}'")
+        if st["next_is_hold"]:
+            alerts.append(f"HOLD  lane {lane.name}: paused on HOLD line")
+
+    # Check host free memory
+    threshold = min_free_ram_gb if min_free_ram_gb is not None else cfg.metrics.min_free_ram_gb
+    if threshold > 0:
+        vm = psutil.virtual_memory()
+        free_gb = vm.available / (1024**3)
+        total_gb = vm.total / (1024**3)
+        if free_gb < threshold:
+            alerts.append(
+                f"MEMORY  {free_gb:.1f} GB available of {total_gb:.1f} GB (under {threshold:.1f} GB threshold)"
+            )
+
+    # Best-effort GitHub decision issues check when `gh` is available & repo has remote
+    if cfg.project and cfg.project.remote and os.environ.get("VANILLA_SKIP_GH") != "1":
+        try:
+            proc = subprocess.run(
+                [
+                    "gh",
+                    "issue",
+                    "list",
+                    "--state",
+                    "open",
+                    "--search",
+                    "Build chain needs your decision in:title",
+                    "--json",
+                    "number,title",
+                ],
+                cwd=cfg.project.path if Path(cfg.project.path).is_dir() else None,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                import json
+
+                for issue in json.loads(proc.stdout):
+                    alerts.append(f"QUESTION  issue #{issue['number']}: {issue['title']}")
+        except Exception:
+            pass
+
+    return alerts

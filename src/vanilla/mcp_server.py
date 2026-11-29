@@ -1,0 +1,225 @@
+"""Vanilla MCP server: gives Claude Code and Gemini CLI a Clock, a Calculator,
+a lightweight Librarian, Light Metrics inspection, and Improvement Requests.
+
+Supports both `stdio` (easiest for Claude Code & Gemini CLI) and `streamable-http`
+(shared local daemon across multiple lanes).
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Literal
+
+from mcp.server.fastmcp import FastMCP
+
+from vanilla.config import VanillaConfig, load_config, vanilla_home
+from vanilla.metrics import metrics_db_path, record_tool_call, summarize_metrics
+from vanilla.observer import add_improvement, ledger_db_path, list_improvements, observe_workflow
+from vanilla.tools.calculator import calculate as calc_expr
+from vanilla.tools.clock import clock_diff as diff_clock
+from vanilla.tools.clock import clock_now as now_clock
+from vanilla.tools.librarian import BuiltinLibrarian
+
+INSTRUCTIONS = (
+    "Vanilla Harness MCP Server. Core posture: Be very concise, be brutally honest, "
+    "if you don't know an answer just say so. "
+    "Always use `clock_now`/`clock_diff` for time and durations, and `calculate` for ALL math, "
+    "counts, percentages, and token calculations — never estimate in your head. "
+    "Use Librarian tools to narrow large repos before reading full files. "
+    "Use `improvement_request` when the user asks to improve the harness or workflow."
+)
+
+
+def _librarian_for(cfg: VanillaConfig, home: Path) -> BuiltinLibrarian | None:
+    if cfg.tools.librarian_mode == "disabled" or not cfg.project:
+        return None
+    db = home / "librarian" / f"{cfg.project.name}.sqlite"
+    return BuiltinLibrarian(Path(cfg.project.path), db, preset=cfg.behavior_preset())
+
+
+def build_mcp_server(cfg: VanillaConfig | None = None, home: Path | None = None) -> FastMCP:
+    resolved_home = home or vanilla_home()
+    config = cfg or load_config(resolved_home)
+    m_db = metrics_db_path(resolved_home)
+    l_db = ledger_db_path(resolved_home)
+
+    mcp = FastMCP(
+        "vanilla",
+        instructions=INSTRUCTIONS,
+        host=config.tools.mcp_host,
+        port=config.tools.mcp_port,
+        stateless_http=True,
+        json_response=True,
+    )
+
+    def _track(tool_name: str, query: str, hits: int, started: float) -> None:
+        if config.metrics.enabled:
+            record_tool_call(
+                tool_name,
+                query=query,
+                hits=hits,
+                ms=(time.monotonic() - started) * 1000.0,
+                db_path=m_db,
+            )
+
+    @mcp.tool(description="Read the exact current date, time, weekday, and timezone from the host clock. Never guess the time.")
+    def clock_now(timezone: str | None = None) -> str:
+        t0 = time.monotonic()
+        try:
+            res = now_clock(timezone)
+            _track("clock_now", timezone or "local", 1, t0)
+            return json.dumps(res, indent=2)
+        except Exception as exc:
+            _track("clock_now", timezone or "local", 0, t0)
+            return f"clock_now error: {exc}"
+
+    @mcp.tool(description="Compute exact elapsed duration between two ISO-8601 timestamps (or from start_iso until now).")
+    def clock_diff(start_iso: str, end_iso: str | None = None) -> str:
+        t0 = time.monotonic()
+        try:
+            res = diff_clock(start_iso, end_iso)
+            _track("clock_diff", f"{start_iso}..{end_iso or 'now'}", 1, t0)
+            return json.dumps(res, indent=2)
+        except Exception as exc:
+            _track("clock_diff", start_iso, 0, t0)
+            return f"clock_diff error: {exc}"
+
+    @mcp.tool(
+        description="Deterministic safe calculator for ALL arithmetic, percentages, durations, counts, and stats. "
+        "Supports + - * / // % **, pi, e, abs, round, min, max, sum, sqrt, ceil, floor, log, mean, median, pct(part, total)."
+    )
+    def calculate(expression: str) -> str:
+        t0 = time.monotonic()
+        try:
+            res = calc_expr(expression)
+            _track("calculate", expression, 1, t0)
+            return json.dumps(res, indent=2)
+        except Exception as exc:
+            _track("calculate", expression, 0, t0)
+            return f"calculate error: {exc}"
+
+    @mcp.tool(description="Search indexed code files (excludes tests by default). Returns paths, line ranges, and excerpts.")
+    def search_code(query: str, exclude_tests: bool = True, limit: int | None = None) -> str:
+        t0 = time.monotonic()
+        lib = _librarian_for(config, resolved_home)
+        if not lib:
+            return "Librarian is disabled or no project is configured. Read files directly."
+        hits = lib.search_files(query, kinds=("app", "test"), exclude_tests=exclude_tests, limit=limit)
+        _track("search_code", query, len(hits), t0)
+        return json.dumps(hits, indent=2) if hits else "No matching code found."
+
+    @mcp.tool(description="Search indexed documentation and specification files.")
+    def search_docs(query: str, limit: int | None = None) -> str:
+        t0 = time.monotonic()
+        lib = _librarian_for(config, resolved_home)
+        if not lib:
+            return "Librarian is disabled or no project is configured. Read files directly."
+        hits = lib.search_files(query, kinds=("doc", "spec"), exclude_tests=False, limit=limit)
+        _track("search_docs", query, len(hits), t0)
+        return json.dumps(hits, indent=2) if hits else "No matching docs or specs found."
+
+    @mcp.tool(description="Search git commit history to learn why code or safeguards exist.")
+    def search_history(query: str, limit: int = 8) -> str:
+        t0 = time.monotonic()
+        lib = _librarian_for(config, resolved_home)
+        if not lib:
+            return "Librarian is disabled or no project is configured."
+        hits = lib.search_history(query, limit=limit)
+        _track("search_history", query, len(hits), t0)
+        return json.dumps(hits, indent=2) if hits else "No matching commits found."
+
+    @mcp.tool(description="Find exact definition sites for a function, class, or heading name.")
+    def find_symbol(name: str, limit: int = 12) -> str:
+        t0 = time.monotonic()
+        lib = _librarian_for(config, resolved_home)
+        if not lib:
+            return "Librarian is disabled or no project is configured."
+        hits = lib.find_symbol(name, limit=limit)
+        _track("find_symbol", name, len(hits), t0)
+        return json.dumps(hits, indent=2) if hits else f"Symbol '{name}' not found."
+
+    @mcp.tool(description="Return the symbol/heading outline of a file with line numbers.")
+    def file_outline(path: str) -> str:
+        t0 = time.monotonic()
+        lib = _librarian_for(config, resolved_home)
+        if not lib:
+            return "Librarian is disabled or no project is configured."
+        hits = lib.file_outline(path)
+        _track("file_outline", path, len(hits), t0)
+        return json.dumps(hits, indent=2) if hits else f"No outline entries for '{path}'."
+
+    @mcp.tool(description="List files that most frequently change together with a given path in git history.")
+    def related_files(path: str, limit: int = 8) -> str:
+        t0 = time.monotonic()
+        lib = _librarian_for(config, resolved_home)
+        if not lib:
+            return "Librarian is disabled or no project is configured."
+        hits = lib.related_files(path, limit=limit)
+        _track("related_files", path, len(hits), t0)
+        return json.dumps(hits, indent=2) if hits else f"No co-change history found for '{path}'."
+
+    @mcp.tool(description="Incrementally re-index the configured project repository.")
+    def refresh_index() -> str:
+        t0 = time.monotonic()
+        lib = _librarian_for(config, resolved_home)
+        if not lib:
+            return "Librarian is disabled or no project is configured."
+        stats = lib.refresh()
+        _track("refresh_index", "refresh", stats["indexed"], t0)
+        return json.dumps(stats, indent=2)
+
+    @mcp.tool(description="Show Librarian index status and configured project posture.")
+    def index_status() -> str:
+        t0 = time.monotonic()
+        lib = _librarian_for(config, resolved_home)
+        if not lib:
+            return json.dumps({"indexed": False, "librarian_mode": config.tools.librarian_mode})
+        status = lib.status()
+        _track("index_status", "", 1, t0)
+        return json.dumps(status, indent=2)
+
+    @mcp.tool(description="Return measured light workflow metrics for the last N days (runs, retries, context fill, tool usage).")
+    def metrics_summary(days: int = 7) -> str:
+        t0 = time.monotonic()
+        summary = summarize_metrics(days=days, db_path=m_db)
+        _track("metrics_summary", str(days), 1, t0)
+        return json.dumps(summary, indent=2)
+
+    @mcp.tool(description="Log a user improvement request for the Vanilla harness or workflow.")
+    def improvement_request(title: str, description: str, category: str = "workflow") -> str:
+        t0 = time.monotonic()
+        item = add_improvement(
+            title=title,
+            description=description,
+            source="user",
+            category=category,
+            db_path=l_db,
+        )
+        _track("improvement_request", title, 1, t0)
+        return json.dumps(item, indent=2)
+
+    @mcp.tool(description="List logged user improvement requests and observer-proposed improvements.")
+    def improvement_list(status: str | None = None) -> str:
+        t0 = time.monotonic()
+        items = list_improvements(status=status, db_path=l_db)
+        _track("improvement_list", status or "all", len(items), t0)
+        return json.dumps(items, indent=2)
+
+    @mcp.tool(description="Analyze recent light metrics and propose concrete workflow improvements.")
+    def workflow_observe(days: int = 14) -> str:
+        t0 = time.monotonic()
+        report = observe_workflow(config, days=days, home=resolved_home, persist=True)
+        _track("workflow_observe", str(days), len(report["observations"]), t0)
+        return json.dumps(report, indent=2)
+
+    return mcp
+
+
+def serve_mcp(
+    transport: Literal["stdio", "streamable-http"] = "stdio",
+    home: Path | None = None,
+) -> None:
+    mcp = build_mcp_server(home=home)
+    mcp.run(transport=transport)

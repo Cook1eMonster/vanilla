@@ -1,0 +1,330 @@
+"""Typed configuration schema and project-type behavior presets for Vanilla.
+
+All runtime paths respect `$VANILLA_HOME` (default: `~/.vanilla`), keeping tests and
+multiple installations completely isolated.
+"""
+
+from __future__ import annotations
+
+import os
+from enum import StrEnum
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import BaseModel, Field
+
+DEFAULT_CORE_INSTRUCTION = (
+    "Be very concise, be brutally honest, if you don't know an answer just say so."
+)
+
+
+class AgentName(StrEnum):
+    CLAUDE = "claude"
+    GEMINI = "gemini"
+
+
+class ProjectType(StrEnum):
+    GREENFIELD = "greenfield"
+    BROWNFIELD = "brownfield"
+    GROWTH = "growth"
+    MATURE = "mature"
+    MAINTENANCE = "maintenance"
+
+
+class BehaviorPreset(BaseModel):
+    """How Vanilla adjusts agent behavior, search posture, and guardrails for a project type."""
+
+    project_type: ProjectType
+    summary: str
+    use_librarian_zoom_in: bool
+    librarian_max_hits: int
+    librarian_max_per_file: int
+    librarian_excerpt_lines: int
+    require_callers_before_edit: bool
+    require_history_before_delete: bool
+    canonical_specs_first: bool
+    context_target: tuple[float, float] = (0.40, 0.50)
+    context_flag: float = 0.55
+    recommended_rules: list[str] = Field(default_factory=list)
+
+
+PROJECT_BEHAVIOR_PRESETS: dict[ProjectType, BehaviorPreset] = {
+    ProjectType.GREENFIELD: BehaviorPreset(
+        project_type=ProjectType.GREENFIELD,
+        summary="Small or brand-new codebase. Fast iteration; read files directly instead of heavy search indirection.",
+        use_librarian_zoom_in=False,
+        librarian_max_hits=8,
+        librarian_max_per_file=3,
+        librarian_excerpt_lines=45,
+        require_callers_before_edit=False,
+        require_history_before_delete=False,
+        canonical_specs_first=False,
+        context_target=(0.35, 0.45),
+        context_flag=0.55,
+        recommended_rules=[
+            "Read files directly when the codebase is small; skip search indirection until the repo grows.",
+            "Keep modules small and cohesive from day one; write tests alongside each feature.",
+            "Keep one item per fresh session so context stays crisp.",
+        ],
+    ),
+    ProjectType.BROWNFIELD: BehaviorPreset(
+        project_type=ProjectType.BROWNFIELD,
+        summary="Existing codebase with history and hidden coupling. Always map callers and history before changing behavior.",
+        use_librarian_zoom_in=True,
+        librarian_max_hits=8,
+        librarian_max_per_file=2,
+        librarian_excerpt_lines=30,
+        require_callers_before_edit=True,
+        require_history_before_delete=True,
+        canonical_specs_first=True,
+        context_target=(0.35, 0.45),
+        context_flag=0.50,
+        recommended_rules=[
+            "Always locate with Librarian first, then check `related_files`, `find_callers`, and `search_history` before editing.",
+            "Never remove an apparent safeguard without checking git history for why it exists.",
+            "Add characterization tests before refactoring existing behavior.",
+        ],
+    ),
+    ProjectType.GROWTH: BehaviorPreset(
+        project_type=ProjectType.GROWTH,
+        summary="Active, rapidly changing codebase. Balance speed with denoising search and collision checks across lanes.",
+        use_librarian_zoom_in=True,
+        librarian_max_hits=8,
+        librarian_max_per_file=2,
+        librarian_excerpt_lines=30,
+        require_callers_before_edit=True,
+        require_history_before_delete=False,
+        canonical_specs_first=False,
+        context_target=(0.40, 0.50),
+        context_flag=0.55,
+        recommended_rules=[
+            "Follow the 3-step Zoom-In: Locate via Librarian -> Check hidden links -> Read full sections before editing.",
+            "Check for file collisions before scheduling parallel lanes.",
+            "Match model strength to task risk: lightest model that passes cleanly on the first try.",
+        ],
+    ),
+    ProjectType.MATURE: BehaviorPreset(
+        project_type=ProjectType.MATURE,
+        summary="Production system where regressions are expensive. Tight search excerpts, strict caller checks, and conservative merges.",
+        use_librarian_zoom_in=True,
+        librarian_max_hits=6,
+        librarian_max_per_file=2,
+        librarian_excerpt_lines=24,
+        require_callers_before_edit=True,
+        require_history_before_delete=True,
+        canonical_specs_first=True,
+        context_target=(0.30, 0.45),
+        context_flag=0.50,
+        recommended_rules=[
+            "Always run `find_callers` before changing any signature or return value.",
+            "Always run `search_history` before removing or relaxing any check or safeguard.",
+            "Never lighten model strength on sensitive or owner-gated paths.",
+        ],
+    ),
+    ProjectType.MAINTENANCE: BehaviorPreset(
+        project_type=ProjectType.MAINTENANCE,
+        summary="Stability-focused bugfix & dependency upkeep mode. Minimal diffs, zero unrequested refactors.",
+        use_librarian_zoom_in=True,
+        librarian_max_hits=6,
+        librarian_max_per_file=2,
+        librarian_excerpt_lines=24,
+        require_callers_before_edit=True,
+        require_history_before_delete=True,
+        canonical_specs_first=True,
+        context_target=(0.30, 0.40),
+        context_flag=0.50,
+        recommended_rules=[
+            "Keep diffs minimal and surgical; do not refactor unrelated code.",
+            "Reproduce every bug with a failing test before writing a fix.",
+            "Require owner approval before any release tag or schema/infra change.",
+        ],
+    ),
+}
+
+
+def preset_for(project_type: ProjectType | str) -> BehaviorPreset:
+    pt = ProjectType(project_type) if isinstance(project_type, str) else project_type
+    return PROJECT_BEHAVIOR_PRESETS[pt]
+
+
+class GpuInfo(BaseModel):
+    name: str
+    vendor: str = "unknown"
+    vram_mb: int | None = None
+    driver: str | None = None
+    power_limit_w: float | None = None
+
+
+class HardwareProfile(BaseModel):
+    cpu_model: str = "unknown"
+    cpu_physical_cores: int = 1
+    cpu_logical_cores: int = 1
+    ram_total_gb: float = 0.0
+    ram_available_gb: float = 0.0
+    disk_total_gb: float = 0.0
+    disk_free_gb: float = 0.0
+    gpus: list[GpuInfo] = Field(default_factory=list)
+    recommended_max_lanes: int = 1
+    recommended_test_workers: int = 2
+    recommended_librarian_device: Literal["cuda", "mps", "cpu"] = "cpu"
+
+
+class ToolAvailability(BaseModel):
+    installed: bool = False
+    path: str | None = None
+    version: str | None = None
+
+
+class EnvironmentProfile(BaseModel):
+    os_name: str = ""
+    os_release: str = ""
+    is_wsl: bool = False
+    hostname: str = ""
+    shell: str = ""
+    python_version: str = ""
+    tools: dict[str, ToolAvailability] = Field(default_factory=dict)
+
+
+class LaneConfig(BaseModel):
+    name: str
+    folder: str
+    queue_file: str = "docs/build-queue.md"
+    weight: Literal["primary", "secondary", "accessory", "custom"] = "custom"
+    description: str = ""
+    agent: AgentName | None = None  # None -> inherits primary agent
+    default_model: str = ""
+    default_effort: str = ""
+    max_retries: int = 3
+    retry_wait_sec: int = 60
+    limit_wait_sec: int = 1200
+    test_workers: int | None = None
+    enabled: bool = True
+
+
+class ProjectConfig(BaseModel):
+    name: str
+    path: str
+    remote: str = ""
+    default_branch: str = "main"
+    release_branch: str = "main"
+    project_type: ProjectType = ProjectType.GREENFIELD
+    stack: list[str] = Field(default_factory=list)
+    objectives: list[str] = Field(default_factory=list)
+    owner_gated_paths: list[str] = Field(
+        default_factory=lambda: [".github/workflows/**", "infra/**", "deploy/**"]
+    )
+    coordinator_folder: str = ""
+    coordinator_state_branch: str = "coordinator-state"
+
+
+class WeeklyRoutineConfig(BaseModel):
+    enabled: bool = True
+    day_of_week: Literal[
+        "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"
+    ] = "friday"
+    hour: int = Field(default=7, ge=0, le=23)
+    minute: int = Field(default=0, ge=0, le=59)
+    head_librarian_enabled: bool = True
+    head_librarian_agent: AgentName | None = None
+    site_check_enabled: bool = True
+    site_check_agent: AgentName | None = None
+    gate_tolerance: float = 0.01
+    config_tuning_allowed: bool = True
+
+
+class ToolsConfig(BaseModel):
+    clock_enabled: bool = True
+    calculator_enabled: bool = True
+    librarian_mode: Literal["builtin", "external", "disabled"] = "builtin"
+    external_librarian_url: str = "http://127.0.0.1:8765/mcp"
+    mcp_host: str = "127.0.0.1"
+    mcp_port: int = 8766
+    core_instruction: str = DEFAULT_CORE_INSTRUCTION
+    extra_rules: list[str] = Field(default_factory=list)
+
+
+class MetricsConfig(BaseModel):
+    enabled: bool = True
+    context_window_tokens: int = 1_000_000
+    context_target_low: float = 0.40
+    context_target_high: float = 0.50
+    context_flag: float = 0.55
+    disk_warn_free_gb: float = 50.0
+    min_free_ram_gb: float = 4.0
+    claude_sessions_dir: str = "~/.claude/projects"
+    gemini_sessions_dir: str = "~/.gemini/tmp"
+
+
+class UserProfile(BaseModel):
+    owner_name: str = ""
+    plain_language: bool = True
+    primary_agent: AgentName = AgentName.CLAUDE
+    enabled_agents: list[AgentName] = Field(default_factory=lambda: [AgentName.CLAUDE])
+    objectives: list[str] = Field(default_factory=list)
+    autonomy_notes: str = "Ask before releases, destructive deletes, or changing protected configs."
+
+
+class VanillaConfig(BaseModel):
+    version: int = 1
+    onboarded: bool = False
+    user: UserProfile = Field(default_factory=UserProfile)
+    environment: EnvironmentProfile = Field(default_factory=EnvironmentProfile)
+    hardware: HardwareProfile = Field(default_factory=HardwareProfile)
+    project: ProjectConfig | None = None
+    lanes: list[LaneConfig] = Field(default_factory=list)
+    weekly_routine: WeeklyRoutineConfig = Field(default_factory=WeeklyRoutineConfig)
+    tools: ToolsConfig = Field(default_factory=ToolsConfig)
+    metrics: MetricsConfig = Field(default_factory=MetricsConfig)
+
+    def get_lane(self, name: str) -> LaneConfig | None:
+        for lane in self.lanes:
+            if lane.name == name:
+                return lane
+        return None
+
+    def add_lane(self, lane: LaneConfig) -> None:
+        if any(existing.name == lane.name for existing in self.lanes):
+            raise ValueError(f"Lane '{lane.name}' already exists.")
+        self.lanes.append(lane)
+
+    def remove_lane(self, name: str) -> LaneConfig:
+        for idx, lane in enumerate(self.lanes):
+            if lane.name == name:
+                return self.lanes.pop(idx)
+        raise KeyError(f"Lane '{name}' does not exist.")
+
+    def effective_agent(self, override: AgentName | None = None) -> AgentName:
+        return override or self.user.primary_agent
+
+    def behavior_preset(self) -> BehaviorPreset:
+        pt = self.project.project_type if self.project else ProjectType.GREENFIELD
+        return preset_for(pt)
+
+
+def vanilla_home() -> Path:
+    """Return Vanilla's runtime state directory (defaults to `~/.vanilla`)."""
+    raw = os.environ.get("VANILLA_HOME")
+    path = Path(raw).expanduser() if raw else Path.home() / ".vanilla"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def config_path(home: Path | None = None) -> Path:
+    return (home or vanilla_home()) / "config.yaml"
+
+
+def load_config(home: Path | None = None) -> VanillaConfig:
+    path = config_path(home)
+    if not path.exists():
+        return VanillaConfig()
+    raw: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return VanillaConfig.model_validate(raw)
+
+
+def save_config(cfg: VanillaConfig, home: Path | None = None) -> Path:
+    path = config_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = cfg.model_dump(mode="json")
+    path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    return path

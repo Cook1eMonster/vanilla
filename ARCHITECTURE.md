@@ -1,0 +1,51 @@
+# Vanilla Architecture
+
+Vanilla is organized into small, focused Python modules with zero hardcoded machine paths or personal data. All user state lives under `$VANILLA_HOME` (default `~/.vanilla`).
+
+## Module Map
+
+```text
+src/vanilla/
+├── config.py             Pydantic schema, YAML load/save, and 5 project-type behavior presets
+├── discovery.py          Read-only OS/CLI environment probe, full CPU/GPU/RAM/Disk discovery, repo maturity scanner
+├── agents/
+│   ├── base.py           AgentBackend protocol, RunMode (headless/interactive/read_only), CHAIN-STOP & rate-limit detection
+│   ├── claude.py         Claude Code CLI adapter (auto/dontAsk/remote-control/MCP flags)
+│   ├── gemini.py         Gemini CLI adapter (-p/--yolo/-i/MCP snippets)
+│   └── registry.py       Backend lookup, CLI detection, optional CLI/API Q&A helper
+├── tools/
+│   ├── clock.py          Exact host wall clock, ISO duration diff, bash/PowerShell prompt hooks
+│   ├── calculator.py     Safe AST math/stats evaluator (no eval, bounded exponents)
+│   └── librarian.py      Zero-GPU SQLite FTS5 + regex symbol outline + git co-change index
+├── mcp_server.py         FastMCP server (stdio & streamable-http) exposing Clock, Calculator, Librarian, Metrics & Improvements
+├── onboarding/
+│   ├── state.py          OnboardingState TypedDict & strict prerequisite invariant guards
+│   ├── explainer.py      Plain-language step guides & optional Claude/Gemini Q&A
+│   └── graph.py          Compiled 9-node LangGraph StateGraph with SqliteSaver checkpointing
+├── lanes.py              Queue parser, cross-platform unattended lane runner, and read-only lane watcher
+├── coordinator.py        Interactive Coordinator launcher and <=100-line clock-stamped state file validator
+├── routines.py           Weekly Head Librarian, read-only Coordinator Site Check, and cron/systemd/Task Scheduler generators
+├── metrics.py            Light SQLite metrics store (runs + tool calls) and deduplicated Claude `.jsonl` session parser
+├── observer.py           Evidence-based Workflow Observer and unified Improvement Ledger (user requests + proposals)
+├── templates.py          Generates CLAUDE.md, GEMINI.md, MCP JSON snippets, clock hooks, and queue templates
+└── cli.py                Typer + Rich terminal entrypoint (`vanilla`)
+```
+
+## Runtime State Layout (`~/.vanilla/`)
+
+- `config.yaml` — Agreed configuration from onboarding (editable anytime via `vanilla lanes`, etc.).
+- `onboarding.sqlite` — LangGraph `SqliteSaver` checkpoints enabling exact resume if onboarding is interrupted.
+- `metrics.sqlite` — Light numbers-only telemetry (run durations, retries, context fill, tool call counts/latency). Never stores source code or personal data.
+- `improvements.sqlite` — Unified backlog of user improvement requests (`source=user`) and observer proposals (`source=observer`).
+- `librarian/<project>.sqlite` — Incremental FTS5 + symbol + git-history index.
+- `generated/` — Generated `CLAUDE.md`, `GEMINI.md`, MCP snippets, and queue templates.
+- `hooks/` — Cross-platform prompt clock hooks (`local-clock.sh`, `local-clock.ps1`).
+- `reports/` — Dated weekly Head Librarian and Coordinator Executive Briefs.
+- `logs/lanes/` — Per-attempt lane logs and `gave-up-<lane>.txt` markers.
+
+## Core Design Invariants
+
+1. **No onboarding step can be skipped.** Every LangGraph node verifies all earlier steps are recorded in `completed_steps`, and `validate_all_steps_completed` verifies all 9 steps finished.
+2. **Measured, never estimated.** Time comes from the host clock; arithmetic comes from the AST calculator; session token usage deduplicates streaming request IDs so numbers are never inflated.
+3. **Read-only means enforced.** Weekly Site Checks run deterministic read-only collectors first and constrain the agent's write permissions to a single brief file.
+4. **Zero-GPU default, GPU optional.** Any developer can run `uv sync && uv run vanilla onboard` without installing PyTorch/CUDA, while users with a dedicated GPU server can point `librarian_mode: external` to `librarian-mcp`.

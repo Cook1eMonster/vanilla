@@ -1,0 +1,108 @@
+"""Plain-language explanations and optional Claude/Gemini Q&A during onboarding."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from vanilla.agents.registry import ask_llm
+from vanilla.config import DEFAULT_CORE_INSTRUCTION, AgentName
+
+STEP_EXPLANATIONS: dict[str, str] = {
+    "welcome_and_overview": (
+        "Welcome to Vanilla — your personal AI factory harness for Claude Code and Gemini CLI.\n\n"
+        "Here is how the whole factory fits together:\n"
+        "  1. Coordinator: one interactive session you talk to. It watches progress, sizes tasks,\n"
+        "     checks for file collisions, and queues work. It remembers state in a short <=100-line file.\n"
+        "  2. Build Lanes: parallel capacity slots (you can add or remove lanes anytime). Each lane\n"
+        "     runs one fresh unattended session per queue item, merges green PRs, and stops with\n"
+        "     `CHAIN-STOP:` whenever it needs your decision.\n"
+        "  3. The Librarian: a local denoising search index that narrows big repos to 3-5 files so\n"
+        "     models neither drown in grep noise nor edit blind from tiny snippets.\n"
+        "  4. Weekly Routine: two automated weekly passes — the Head Librarian (written-knowledge\n"
+        "     housekeeping + benchmark gate, never edits code) and the read-only Site Check\n"
+        "     (one-page executive brief + next week's plan).\n"
+        "  5. Clock & Calculator: MCP tools giving the model exact host time and deterministic math\n"
+        "     so it never guesses durations, counts, or percentages.\n"
+        "  6. Light Metrics & Observer: tracks lightweight run/tool metrics over time, spots\n"
+        "     bottlenecks, proposes concrete improvements, and records your own improvement requests.\n\n"
+        "This onboarding runs on a strict 9-step LangGraph state machine: no step can be skipped,\n"
+        "and if you quit midway, running `vanilla onboard` again resumes where you left off."
+    ),
+    "discover_environment": (
+        "Step 2/9 — Environment Discovery.\n"
+        "Vanilla inspects your OS, shell, Python runtime, Git/GitHub CLI, Docker, and which AI\n"
+        "terminal CLIs (`claude`, `gemini`) are installed. Everything is read-only."
+    ),
+    "discover_hardware": (
+        "Step 3/9 — Full Hardware Discovery.\n"
+        "Vanilla measures your CPU model & cores, GPU(s) & VRAM, total/free RAM, and free disk.\n"
+        "From those real numbers, it calculates safe lane parallelism and per-lane test workers\n"
+        "so parallel lanes never starve your machine."
+    ),
+    "discover_objectives": (
+        "Step 4/9 — Objectives & Agent Preferences.\n"
+        "Tell Vanilla who you are, which terminal AI CLI(s) you want to use (Claude, Gemini, or both),\n"
+        "your main goals, and what always requires your explicit approval."
+    ),
+    "discover_project": (
+        "Step 5/9 — First Project & Project Type.\n"
+        "Vanilla inspects your target project and adapts its behavior to the project type:\n"
+        "  • greenfield  — small/new: direct file reads, fast iteration\n"
+        "  • brownfield  — existing repo with hidden coupling: Librarian Zoom-In + caller/history checks\n"
+        "  • growth      — large & fast-moving: denoising search + lane collision checks\n"
+        "  • mature      — production code: tight excerpts, strict caller & history safeguards\n"
+        "  • maintenance — bugfix/upkeep: minimal diffs, reproduction test first"
+    ),
+    "configure_lanes": (
+        "Step 6/9 — Build Lanes.\n"
+        "Lanes are capacity slots named by weight (e.g. primary, secondary, accessory) or custom roles.\n"
+        "Each lane has a folder, a queue file, and a default agent/model. You can accept the\n"
+        "hardware-recommended lanes or add/remove lanes right now (and anytime later via `vanilla lanes`)."
+    ),
+    "configure_weekly_routine": (
+        "Step 7/9 — Weekly Routine (Head Librarian & Coordinator Site Check).\n"
+        "Agree on when the weekly routine runs:\n"
+        "  • Head Librarian: keeps docs/maps accurate, runs health X-ray, never edits app code.\n"
+        "  • Site Check: strictly read-only audit producing a 1-page Executive Brief and next week's plan."
+    ),
+    "configure_tools_and_rules": (
+        "Step 8/9 — Clock, Calculator, Honesty Rule & Light Metrics.\n"
+        "Vanilla gives your AI CLI a deterministic Clock and Calculator via MCP, gathers light\n"
+        "metrics to propose workflow improvements over time, and bakes this core instruction into\n"
+        "CLAUDE.md and GEMINI.md:\n"
+        f'  "{DEFAULT_CORE_INSTRUCTION}"'
+    ),
+    "review_and_apply": (
+        "Step 9/9 — Review & Apply.\n"
+        "Review every agreed setting before Vanilla writes your config, generated CLAUDE.md/GEMINI.md\n"
+        "instructions, MCP snippets, clock hooks, and queue templates."
+    ),
+}
+
+
+def answer_onboarding_question(
+    step_name: str,
+    question: str,
+    *,
+    preferred_agent: AgentName = AgentName.CLAUDE,
+    allow_llm: bool = True,
+    cwd: Path | None = None,
+) -> str:
+    """Answer a user's question during onboarding concisely and honestly."""
+    context = STEP_EXPLANATIONS.get(step_name, "")
+    prompt = (
+        f"{DEFAULT_CORE_INSTRUCTION}\n"
+        "You are guiding a user through Vanilla (an AI factory harness for Claude Code and Gemini CLI).\n"
+        f"Current onboarding step: {step_name}\n"
+        f"Step context:\n{context}\n\n"
+        f"User question: {question}\n"
+        "Answer in at most 5 plain-language sentences."
+    )
+    if allow_llm:
+        ans, source = ask_llm(prompt, preferred_agent=preferred_agent, cwd=cwd)
+        if ans:
+            return f"[{source}] {ans}"
+    return (
+        "No live AI CLI/API is reachable right now to answer free-form questions. "
+        f"Here is the built-in guide for `{step_name}`:\n{context}"
+    )

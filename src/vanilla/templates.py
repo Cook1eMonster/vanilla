@@ -1,0 +1,184 @@
+"""Generate agent instructions (CLAUDE.md / GEMINI.md), MCP configs, hooks, and queue templates."""
+
+from __future__ import annotations
+
+import json
+import platform
+from pathlib import Path
+
+from vanilla.agents.registry import get_backend
+from vanilla.config import AgentName, LaneConfig, VanillaConfig, vanilla_home
+from vanilla.tools.clock import render_clock_hook_bash, render_clock_hook_powershell
+
+
+def render_agent_instructions(cfg: VanillaConfig, agent: AgentName) -> str:
+    """Render concise, stage-adapted harness instructions for CLAUDE.md or GEMINI.md."""
+    preset = cfg.behavior_preset()
+    project_name = cfg.project.name if cfg.project else "this project"
+    project_type = preset.project_type.value
+    mcp_prefix = "mcp__vanilla__" if agent == AgentName.CLAUDE else ""
+
+    lines = [
+        f"# Vanilla Harness Instructions ({agent.value.title()})",
+        "",
+        "## Core Posture",
+        f"- **{cfg.tools.core_instruction}**",
+    ]
+    if cfg.user.plain_language:
+        lines.append("- Explain decisions and results in plain language without unnecessary jargon.")
+    if cfg.user.autonomy_notes:
+        lines.append(f"- **Autonomy boundary:** {cfg.user.autonomy_notes}")
+
+    lines += [
+        "",
+        "## Measured, Never Estimated",
+    ]
+    if cfg.tools.calculator_enabled:
+        lines.append(
+            f"- **Always use the calculator (`{mcp_prefix}calculate`).** Never do arithmetic, "
+            "durations, percentages, counts, or token totals in your head. If a number was not "
+            "measured, state that plainly instead of guessing."
+        )
+    if cfg.tools.clock_enabled:
+        lines.append(
+            f"- **Always use the clock (`{mcp_prefix}clock_now`, `{mcp_prefix}clock_diff`).** "
+            "Never guess the current date, time, or elapsed duration."
+        )
+
+    lines += [
+        "",
+        f"## Project Posture: `{project_name}` (`{project_type}`)",
+        f"- {preset.summary}",
+    ]
+    if preset.use_librarian_zoom_in and cfg.tools.librarian_mode != "disabled":
+        lines += [
+            "- **3-Step Zoom-In before editing:**",
+            f"  1. **Locate:** Use `{mcp_prefix}search_code`, `{mcp_prefix}search_docs`, `{mcp_prefix}find_symbol`, or `{mcp_prefix}search_history` to narrow to 3–5 files.",
+            f"  2. **Check hidden links:** Use `{mcp_prefix}related_files` and `{mcp_prefix}file_outline` before modifying signatures or shared modules.",
+            "  3. **Read deeply:** Read the chosen functions/sections in full before editing. Never edit from an excerpt alone.",
+        ]
+    else:
+        lines.append(
+            "- **Direct reading:** This project is greenfield/small — read files directly rather than relying on heavy search indirection."
+        )
+
+    for rule in preset.recommended_rules:
+        lines.append(f"- {rule}")
+
+    if cfg.tools.extra_rules:
+        lines += ["", "## Custom User Rules"]
+        for rule in cfg.tools.extra_rules:
+            lines.append(f"- {rule}")
+
+    if cfg.lanes:
+        lines += ["", "## Build Lanes"]
+        for lane in cfg.lanes:
+            lines.append(
+                f"- **{lane.name}** (`{lane.weight}`): queue `{lane.queue_file}`, folder `{lane.folder}`"
+            )
+        lines.append(
+            "- Never modify another lane's folder or queue file. If blocked and needing a human "
+            "decision, end your output with a line starting with `CHAIN-STOP: <question>`."
+        )
+
+    lines += [
+        "",
+        "## Continuous Improvement",
+        f"- When the user asks to improve this harness or workflow, log it via `{mcp_prefix}improvement_request`.",
+        f"- Inspect real metrics via `{mcp_prefix}metrics_summary` and propose improvements via `{mcp_prefix}workflow_observe`.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def render_queue_template(lane: LaneConfig, base_branch: str) -> str:
+    model_spec = lane.default_model or "default"
+    if lane.default_effort:
+        model_spec = f"{model_spec}:{lane.default_effort}"
+    return (
+        f"# Build Queue: {lane.name} ({lane.weight})\n\n"
+        f"Base branch: `{base_branch}`. One fresh unattended session per unticked item.\n\n"
+        "Format:\n"
+        "```\n"
+        f"- [ ] ITEM-1 | build | {model_spec} | Short, self-contained task description\n"
+        "```\n\n"
+        "Add a line `- [ ] HOLD | check | default | Pause here` to pause the lane cleanly.\n\n"
+        "## Queue\n\n"
+        "<!-- Add unticked items below -->\n"
+    )
+
+
+def apply_generated_files(cfg: VanillaConfig, home: Path | None = None) -> list[Path]:
+    """Write generated instructions, MCP snippets, hooks, and queue templates under Vanilla home."""
+    root = home or vanilla_home()
+    gen_dir = root / "generated"
+    hooks_dir = root / "hooks"
+    gen_dir.mkdir(parents=True, exist_ok=True)
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+
+    # 1. Agent instruction files + MCP snippets (both Claude and Gemini)
+    for agent in AgentName:
+        backend = get_backend(agent)
+        inst_path = gen_dir / backend.instruction_filename()
+        inst_path.write_text(render_agent_instructions(cfg, agent), encoding="utf-8")
+        written.append(inst_path)
+
+        mcp_stdio = backend.mcp_config_snippet()
+        mcp_http = backend.mcp_config_snippet(
+            http_url=f"http://{cfg.tools.mcp_host}:{cfg.tools.mcp_port}/mcp"
+        )
+        stdio_path = gen_dir / f"{agent.value}-mcp-stdio.json"
+        http_path = gen_dir / f"{agent.value}-mcp-http.json"
+        stdio_path.write_text(json.dumps(mcp_stdio, indent=2) + "\n", encoding="utf-8")
+        http_path.write_text(json.dumps(mcp_http, indent=2) + "\n", encoding="utf-8")
+        written.extend([stdio_path, http_path])
+
+    # 2. Cross-platform clock hooks
+    sh_hook = hooks_dir / "local-clock.sh"
+    ps_hook = hooks_dir / "local-clock.ps1"
+    sh_hook.write_text(render_clock_hook_bash(), encoding="utf-8")
+    try:
+        sh_hook.chmod(0o755)
+    except OSError:
+        pass
+    ps_hook.write_text(render_clock_hook_powershell(), encoding="utf-8")
+    written.extend([sh_hook, ps_hook])
+
+    # 3. Claude UserPromptSubmit hook snippet
+    hook_cmd = (
+        f'powershell -NoProfile -ExecutionPolicy Bypass -File "{ps_hook}"'
+        if platform.system() == "Windows"
+        else f'bash "{sh_hook}"'
+    )
+    claude_hook_snippet = {
+        "hooks": {
+            "UserPromptSubmit": [
+                {
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": hook_cmd,
+                            "timeout": 10,
+                        }
+                    ]
+                }
+            ]
+        }
+    }
+    hook_json = gen_dir / "claude-clock-hook.json"
+    hook_json.write_text(json.dumps(claude_hook_snippet, indent=2) + "\n", encoding="utf-8")
+    written.append(hook_json)
+
+    # 4. Lane queue templates (written under generated/queues/ so we never touch existing repo files uninvited)
+    if cfg.project and cfg.lanes:
+        q_dir = gen_dir / "queues"
+        q_dir.mkdir(parents=True, exist_ok=True)
+        for lane in cfg.lanes:
+            q_file = q_dir / Path(lane.queue_file).name
+            q_file.write_text(
+                render_queue_template(lane, cfg.project.default_branch), encoding="utf-8"
+            )
+            written.append(q_file)
+
+    return written

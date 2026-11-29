@@ -1,0 +1,328 @@
+"""Weekly routines: Head Librarian housekeeping, read-only Coordinator Site Check,
+and cross-platform OS scheduler generators (systemd/cron/Windows Task Scheduler).
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import psutil
+
+from vanilla.agents.base import AgentRunRequest, RunMode
+from vanilla.agents.registry import get_backend
+from vanilla.config import AgentName, VanillaConfig, vanilla_home
+from vanilla.lanes import lane_status
+from vanilla.metrics import metrics_db_path, summarize_metrics
+from vanilla.observer import observe_workflow
+from vanilla.tools.clock import clock_now
+from vanilla.tools.librarian import BuiltinLibrarian
+
+CRLF_ALLOWED_EXTS = {".ps1", ".bat", ".cmd"}
+
+
+def reports_dir(home: Path | None = None) -> Path:
+    d = (home or vanilla_home()) / "reports"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def deterministic_health_check(repo_path: Path) -> str:
+    """Fast, read-only deterministic project health X-ray (line endings, BOM, broken doc paths, large files)."""
+    crlf_files: list[str] = []
+    bom_files: list[str] = []
+    large_files: list[tuple[str, int]] = []
+    broken_doc_refs: list[tuple[str, str]] = []
+    skip_dirs = {".git", "node_modules", ".venv", "venv", "__pycache__", ".next", "dist", "build", ".vanilla"}
+
+    path_ref_re = re.compile(r"`([A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,8})`")
+
+    for root, dirs, files in os.walk(repo_path):
+        dirs[:] = [d for d in dirs if d not in skip_dirs]
+        for fname in files:
+            full = Path(root) / fname
+            rel = full.relative_to(repo_path).as_posix()
+            try:
+                size = full.stat().st_size
+            except OSError:
+                continue
+            if size > 500 * 1024:
+                large_files.append((rel, size // 1024))
+                continue
+            try:
+                raw = full.read_bytes()
+            except OSError:
+                continue
+            if b"\x00" in raw[:1024]:
+                continue  # binary
+            if raw.startswith(b"\xef\xbb\xbf"):
+                bom_files.append(rel)
+            if b"\r\n" in raw and full.suffix.lower() not in CRLF_ALLOWED_EXTS:
+                crlf_files.append(rel)
+            if full.suffix.lower() == ".md":
+                text = raw.decode("utf-8", errors="replace")
+                for ref in path_ref_re.findall(text):
+                    if "/" in ref and not ref.startswith(("http", "file", "/")):
+                        if not (repo_path / ref).exists():
+                            broken_doc_refs.append((rel, ref))
+
+    lines = [f"# Health X-Ray: {repo_path.name}", ""]
+    lines.append(f"## [may fix] CRLF line endings ({len(crlf_files)})")
+    lines += [f"- `{p}`" for p in crlf_files[:20]] or ["- none"]
+    lines.append("")
+    lines.append(f"## [may fix] UTF-8 BOM ({len(bom_files)})")
+    lines += [f"- `{p}`" for p in bom_files[:20]] or ["- none"]
+    lines.append("")
+    lines.append(f"## [may fix] Possibly broken paths in Markdown ({len(broken_doc_refs)})")
+    lines += [f"- `{doc}` references missing `{ref}`" for doc, ref in broken_doc_refs[:20]] or ["- none"]
+    lines.append("")
+    lines.append(f"## [report only] Large files > 500 KB ({len(large_files)})")
+    lines += [f"- `{p}` ({kb} KB)" for p, kb in sorted(large_files, key=lambda x: -x[1])[:15]] or ["- none"]
+    return "\n".join(lines) + "\n"
+
+
+def gather_site_facts(cfg: VanillaConfig, *, home: Path | None = None) -> str:
+    """Strictly read-only deterministic site-facts collector (no LLM)."""
+    resolved_home = home or vanilla_home()
+    now = clock_now()
+    proj = cfg.project
+    anchor = Path(proj.path) if (proj and Path(proj.path).exists()) else Path.home()
+    du = shutil.disk_usage(str(anchor))
+    free_gb = du.free / (1024**3)
+    total_gb = du.total / (1024**3)
+    vm = psutil.virtual_memory()
+    ram_free = vm.available / (1024**3)
+    ram_total = vm.total / (1024**3)
+
+    summary = summarize_metrics(days=7, db_path=metrics_db_path(resolved_home))
+    obs = observe_workflow(cfg, days=14, home=resolved_home, persist=True)
+
+    lines = [
+        f"# Site Facts — {proj.name if proj else 'Vanilla'}, {now['local_human']}",
+        "",
+        "## 1. Workstation Vitals",
+        f"- Disk: {free_gb:.1f} GB free of {total_gb:.1f} GB" + ("  **LOW**" if free_gb < cfg.metrics.disk_warn_free_gb else ""),
+        f"- RAM: {ram_free:.1f} GB available of {ram_total:.1f} GB",
+    ]
+
+    # Best-effort Docker check
+    try:
+        proc = subprocess.run(
+            ["docker", "system", "df", "--format", "{{.Type}}\t{{.Size}}\t{{.Reclaimable}}"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            parts = [ln.split("\t") for ln in proc.stdout.strip().splitlines()]
+            lines.append("- Docker: " + "; ".join(f"{p[0]} {p[1]} (reclaimable {p[2]})" for p in parts if len(p) == 3))
+    except Exception:
+        lines.append("- Docker: not running or not installed")
+
+    lines += ["", "## 2. Lanes"]
+    if not cfg.lanes:
+        lines.append("- No lanes configured.")
+    for lane in cfg.lanes:
+        st = lane_status(cfg, lane, home=resolved_home)
+        flags = []
+        if not st["folder_exists"]:
+            flags.append("**missing folder**")
+        else:
+            flags.append(f"branch `{st['branch']}`")
+            flags.append("clean" if st["dirty_files"] == 0 else f"**{st['dirty_files']} uncommitted**")
+            if st["stop_chain"]:
+                flags.append("**STOP-CHAIN**")
+            if st["gave_up_item"]:
+                flags.append(f"**gave-up:{st['gave_up_item']}**")
+        lines.append(
+            f"- **{lane.name}** ({lane.weight}, {st['agent']}): {st['open_count']} open / {st['done_count']} done; "
+            + ", ".join(flags)
+        )
+
+    lines += [
+        "",
+        "## 3. Light Metrics (Last 7 Days)",
+        f"- Lane runs: {summary['total_runs']} | Rate-limited: {summary['rate_limited_runs']} | Compacted: {summary['compacted_sessions']}",
+        f"- Context fill: median {summary['median_context_pct']}%, max {summary['max_context_pct']}% (flag: {cfg.metrics.context_flag*100:.0f}%)",
+        f"- MCP tool calls: {summary['total_tool_calls']} | Repeated searches: {summary['repeated_searches']}",
+    ]
+    if summary["models"]:
+        lines += [
+            "",
+            "| Agent | Model | Effort | Runs | Retries | Median min | Median context |",
+            "|---|---|---|---|---|---|---|",
+        ]
+        for m in summary["models"]:
+            lines.append(
+                f"| {m['agent']} | {m['model']} | {m['effort']} | {m['runs']} | {m['retries']} | {m['median_minutes']} | {m['median_context_pct']}% |"
+            )
+
+    lines += ["", "## 4. Workflow Observer Proposals (Last 14 Days)"]
+    if not obs["observations"]:
+        lines.append("- No bottlenecks or regressions detected.")
+    else:
+        for item in obs["observations"]:
+            lines.append(f"- **[{item['category']}] {item['title']}** — {item['description']} Recommendation: {item['recommendation']}")
+
+    return "\n".join(lines) + "\n"
+
+
+def run_head_librarian(
+    cfg: VanillaConfig,
+    *,
+    skip_agent: bool = False,
+    agent_override: AgentName | None = None,
+    home: Path | None = None,
+) -> Path:
+    """Run the weekly Head Librarian housekeeping pass (written knowledge only, never edits app code)."""
+    resolved_home = home or vanilla_home()
+    date_str = datetime.now(UTC).strftime("%Y-%m-%d")
+    rep_dir = reports_dir(resolved_home) / date_str
+    rep_dir.mkdir(parents=True, exist_ok=True)
+
+    health_md = "# Health X-Ray\n\nNo project configured.\n"
+    if cfg.project and Path(cfg.project.path).is_dir():
+        proj_path = Path(cfg.project.path)
+        if cfg.tools.librarian_mode == "builtin":
+            lib = BuiltinLibrarian(
+                proj_path,
+                resolved_home / "librarian" / f"{cfg.project.name}.sqlite",
+                preset=cfg.behavior_preset(),
+            )
+            lib.refresh()
+        health_md = deterministic_health_check(proj_path)
+
+    health_file = rep_dir / "health.md"
+    health_file.write_text(health_md, encoding="utf-8")
+
+    brief_file = rep_dir / "weekly-librarian-brief.md"
+    if not skip_agent:
+        agent_name = agent_override or cfg.weekly_routine.head_librarian_agent or cfg.user.primary_agent
+        backend = get_backend(agent_name)
+        prompt = (
+            f"{cfg.tools.core_instruction}\n"
+            f"You are this week's Head Librarian. Read `{health_file}`.\n"
+            "Rules: NEVER edit application code, tests, or requirements. Only report `[report only]` "
+            "findings and propose safe written-knowledge fixes.\n"
+            f"Write a concise <=60-line plain-language summary to `{brief_file}`."
+        )
+        backend.run(
+            AgentRunRequest(
+                prompt=prompt,
+                cwd=rep_dir,
+                mode=RunMode.READ_ONLY,
+                session_name="head-librarian",
+                allowed_write_file=brief_file.name,
+                log_file=rep_dir / "head-librarian-agent.log",
+            )
+        )
+
+    if not brief_file.exists():
+        brief_file.write_text(
+            f"# Weekly Head Librarian Brief — {date_str}\n\n"
+            f"Mode: {'dry run (--skip-agent)' if skip_agent else 'fallback (agent produced no file)'}.\n\n"
+            + health_md,
+            encoding="utf-8",
+        )
+
+    dated_copy = reports_dir(resolved_home) / f"weekly-librarian-brief-{date_str}.md"
+    shutil.copyfile(brief_file, dated_copy)
+    return dated_copy
+
+
+def run_site_check(
+    cfg: VanillaConfig,
+    *,
+    skip_agent: bool = False,
+    agent_override: AgentName | None = None,
+    home: Path | None = None,
+) -> Path:
+    """Run the strictly read-only weekly Coordinator Site Check."""
+    resolved_home = home or vanilla_home()
+    date_str = datetime.now(UTC).strftime("%Y-%m-%d")
+    rep_dir = reports_dir(resolved_home) / date_str
+    rep_dir.mkdir(parents=True, exist_ok=True)
+
+    facts_md = gather_site_facts(cfg, home=resolved_home)
+    facts_file = rep_dir / "site-facts.md"
+    facts_file.write_text(facts_md, encoding="utf-8")
+
+    exec_file = rep_dir / "executive-brief.md"
+    if not skip_agent:
+        agent_name = agent_override or cfg.weekly_routine.site_check_agent or cfg.user.primary_agent
+        backend = get_backend(agent_name)
+        prompt = (
+            f"{cfg.tools.core_instruction}\n"
+            f"You are the read-only Director of Operations. Read `{facts_file}`.\n"
+            "Write a 1-page Executive Brief to `executive-brief.md` with three sections ONLY:\n"
+            "  1. Job-Site Vitals\n"
+            "  2. Proposed Next-Week Plan\n"
+            "  3. Executive Decisions (3 to 5 yes/no or A/B choices with your recommendation)\n"
+            "Do not edit any project files or run destructive commands."
+        )
+        backend.run(
+            AgentRunRequest(
+                prompt=prompt,
+                cwd=rep_dir,
+                mode=RunMode.READ_ONLY,
+                session_name="site-check",
+                allowed_write_file=exec_file.name,
+                log_file=rep_dir / "site-check-agent.log",
+            )
+        )
+
+    if not exec_file.exists():
+        exec_file.write_text(
+            f"# Executive Brief — {date_str}\n\n"
+            f"Mode: {'facts only (--skip-agent)' if skip_agent else 'fallback (agent produced no file)'}.\n\n"
+            + facts_md,
+            encoding="utf-8",
+        )
+
+    dated_copy = reports_dir(resolved_home) / f"executive-brief-{date_str}.md"
+    shutil.copyfile(exec_file, dated_copy)
+    return dated_copy
+
+
+def render_schedule_instructions(cfg: VanillaConfig) -> dict[str, Any]:
+    """Generate copy-pasteable cron, systemd, and Windows Task Scheduler definitions."""
+    r = cfg.weekly_routine
+    cron_days = {
+        "sunday": 0, "monday": 1, "tuesday": 2, "wednesday": 3,
+        "thursday": 4, "friday": 5, "saturday": 6,
+    }
+    systemd_days = {
+        "sunday": "Sun", "monday": "Mon", "tuesday": "Tue", "wednesday": "Wed",
+        "thursday": "Thu", "friday": "Fri", "saturday": "Sat",
+    }
+    ps_days = r.day_of_week.capitalize()
+    cmd = "vanilla routine weekly"
+
+    cron_line = f"{r.minute} {r.hour} * * {cron_days[r.day_of_week]} {cmd}"
+    systemd_timer = (
+        "[Unit]\n"
+        "Description=Vanilla Weekly Head Librarian & Site Check\n\n"
+        "[Timer]\n"
+        f"OnCalendar={systemd_days[r.day_of_week]} *-*-* {r.hour:02d}:{r.minute:02d}:00\n"
+        "Persistent=true\n\n"
+        "[Install]\n"
+        "WantedBy=timers.target\n"
+    )
+    powershell_cmd = (
+        f"$action = New-ScheduledTaskAction -Execute 'vanilla' -Argument 'routine weekly'\n"
+        f"$trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek {ps_days} -At '{r.hour:02d}:{r.minute:02d}'\n"
+        f"Register-ScheduledTask -TaskName 'Vanilla Weekly Routine' -Action $action -Trigger $trigger -Force"
+    )
+    return {
+        "enabled": r.enabled,
+        "day": r.day_of_week,
+        "time": f"{r.hour:02d}:{r.minute:02d}",
+        "cron": cron_line,
+        "systemd_timer": systemd_timer,
+        "windows_powershell": powershell_cmd,
+    }

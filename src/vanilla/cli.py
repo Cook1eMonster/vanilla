@@ -1,0 +1,622 @@
+"""Vanilla CLI — Personal AI Factory Harness for Claude Code and Gemini CLI."""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Literal
+
+import typer
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+
+from vanilla import __version__
+from vanilla.agents.registry import detect_installed_agents, get_backend
+from vanilla.config import (
+    AgentName,
+    LaneConfig,
+    load_config,
+    save_config,
+    vanilla_home,
+)
+from vanilla.coordinator import save_coordinator_state, start_coordinator
+from vanilla.discovery import discover_environment, discover_hardware
+from vanilla.lanes import check_lane_alerts, lane_status, run_lane
+from vanilla.mcp_server import serve_mcp
+from vanilla.metrics import metrics_db_path, scan_claude_project_sessions, summarize_metrics
+from vanilla.observer import (
+    add_improvement,
+    list_improvements,
+    observe_workflow,
+    update_improvement_status,
+)
+from vanilla.onboarding.graph import (
+    NonInteractivePrompter,
+    RichTerminalPrompter,
+    format_onboarding_steps_table,
+    run_onboarding,
+)
+from vanilla.routines import render_schedule_instructions, run_head_librarian, run_site_check
+from vanilla.templates import apply_generated_files, render_queue_template
+from vanilla.tools.calculator import calculate
+from vanilla.tools.clock import clock_diff, clock_now
+from vanilla.tools.librarian import BuiltinLibrarian
+
+app = typer.Typer(
+    name="vanilla",
+    help="Vanilla — Personal AI factory harness for Claude Code and Gemini CLI.",
+    no_args_is_help=True,
+)
+lanes_app = typer.Typer(help="Manage and run parallel build lanes (add, remove, list, run, watch).")
+coord_app = typer.Typer(help="Interactive Coordinator session & state management.")
+routine_app = typer.Typer(help="Weekly Head Librarian & read-only Coordinator Site Check.")
+mcp_app = typer.Typer(help="Run Vanilla's MCP server (Clock, Calculator, Librarian, Metrics, Improvements).")
+tools_app = typer.Typer(help="Direct terminal access to Clock, Calculator, and Librarian.")
+improve_app = typer.Typer(help="User improvement requests and autonomous observer proposals.")
+
+app.add_typer(lanes_app, name="lanes")
+app.add_typer(coord_app, name="coordinator")
+app.add_typer(routine_app, name="routine")
+app.add_typer(mcp_app, name="mcp")
+app.add_typer(tools_app, name="tools")
+app.add_typer(improve_app, name="improve")
+
+console = Console()
+
+
+@app.command("version")
+def cmd_version() -> None:
+    """Show Vanilla version."""
+    console.print(f"vanilla {__version__}")
+
+
+@app.command("onboard")
+def cmd_onboard(
+    reset: bool = typer.Option(False, "--reset", help="Clear saved checkpoint and start from Step 1."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Non-interactive mode: accept smart defaults across all 9 steps."),
+    project: Path | None = typer.Option(None, "--project", help="Default project path to inspect."),
+    no_ai: bool = typer.Option(False, "--no-ai", help="Disable live Claude/Gemini Q&A inside onboarding."),
+    thread_id: str = typer.Option("default", "--thread", help="Checkpoint thread ID."),
+) -> None:
+    """Run the 9-step LangGraph onboarding sequence (no step can be skipped)."""
+    prompter = (
+        NonInteractivePrompter()
+        if yes
+        else RichTerminalPrompter(console=console, allow_llm_qa=not no_ai)
+    )
+    state = run_onboarding(
+        prompter=prompter,
+        reset=reset,
+        thread_id=thread_id,
+        project_path_default=project,
+    )
+    console.print(format_onboarding_steps_table(state.get("completed_steps")))
+    if state.get("aborted"):
+        console.print("[yellow]Onboarding paused/aborted before saving. Run `vanilla onboard` to resume.[/yellow]")
+        raise typer.Exit(code=1)
+    console.print(
+        Panel(
+            f"Config saved: {state.get('config_saved_path')}\n"
+            f"Generated {len(state.get('applied_paths', []))} file(s) under {vanilla_home() / 'generated'}\n\n"
+            "Next steps:\n"
+            "  • Run `vanilla doctor` to verify CLIs & MCP setup\n"
+            "  • Run `vanilla lanes list` to inspect your lanes\n"
+            "  • Run `vanilla mcp serve --transport stdio` (or register it in Claude/Gemini)\n"
+            "  • Run `vanilla coordinator start` to launch your Coordinator",
+            title="[bold green]Vanilla Onboarding Complete[/bold green]",
+            expand=False,
+        )
+    )
+
+
+@app.command("status")
+def cmd_status() -> None:
+    """Show current Vanilla configuration, hardware profile, lanes, and recent light metrics."""
+    cfg = load_config()
+    if not cfg.onboarded:
+        console.print("[yellow]Vanilla is not onboarded yet. Run `vanilla onboard` first.[/yellow]")
+        raise typer.Exit(code=1)
+
+    proj = cfg.project
+    hw = cfg.hardware
+    summary = summarize_metrics(days=7)
+
+    console.print(
+        Panel(
+            f"Primary CLI: [bold]{cfg.user.primary_agent.value}[/bold] "
+            f"(enabled: {', '.join(a.value for a in cfg.user.enabled_agents)})\n"
+            f"Project: [bold]{proj.name if proj else 'none'}[/bold] "
+            f"({proj.project_type.value if proj else '-'}) @ {proj.path if proj else '-'}\n"
+            f"Hardware: {hw.cpu_model} ({hw.cpu_physical_cores}C/{hw.cpu_logical_cores}T), "
+            f"{hw.ram_total_gb:.1f} GB RAM, {len(hw.gpus)} GPU(s)\n"
+            f"Weekly routine: {'ON (' + cfg.weekly_routine.day_of_week + f' {cfg.weekly_routine.hour:02d}:{cfg.weekly_routine.minute:02d})' if cfg.weekly_routine.enabled else 'OFF'}\n"
+            f"Tools: clock={cfg.tools.clock_enabled}, calc={cfg.tools.calculator_enabled}, librarian={cfg.tools.librarian_mode}\n"
+            f"Metrics (7d): {summary['total_runs']} lane run(s), {summary['total_tool_calls']} MCP call(s)",
+            title="[bold cyan]Vanilla Status[/bold cyan]",
+            expand=False,
+        )
+    )
+
+
+@app.command("doctor")
+def cmd_doctor() -> None:
+    """Verify environment, installed AI CLIs (Claude & Gemini), hardware, and Vanilla setup."""
+    env = discover_environment()
+    hw = discover_hardware()
+    agents = detect_installed_agents()
+    cfg = load_config()
+
+    table = Table(title="Vanilla Doctor")
+    table.add_column("Check", style="bold")
+    table.add_column("Status")
+    table.add_column("Details")
+
+    table.add_row(
+        "Onboarding",
+        "[green]OK[/green]" if cfg.onboarded else "[yellow]PENDING[/yellow]",
+        f"Config at {vanilla_home() / 'config.yaml'}" if cfg.onboarded else "Run `vanilla onboard`",
+    )
+    for agent_name, avail in agents.items():
+        hint = get_backend(agent_name).install_hint()
+        table.add_row(
+            f"CLI: {agent_name.value}",
+            "[green]OK[/green]" if avail.installed else "[yellow]NOT FOUND[/yellow]",
+            f"{avail.path} ({avail.version or 'installed'})" if avail.installed else f"Install: {hint}",
+        )
+    for tool_name in ("git", "gh", "docker", "uv"):
+        av = env.tools.get(tool_name)
+        table.add_row(
+            f"Tool: {tool_name}",
+            "[green]OK[/green]" if (av and av.installed) else "[dim]missing[/dim]",
+            (av.version or av.path or "") if (av and av.installed) else "Optional",
+        )
+    table.add_row(
+        "Hardware",
+        "[green]OK[/green]",
+        f"{hw.cpu_logical_cores} threads, {hw.ram_available_gb:.1f}/{hw.ram_total_gb:.1f} GB RAM free, "
+        f"{hw.disk_free_gb:.1f} GB disk free, {len(hw.gpus)} GPU(s)",
+    )
+    console.print(table)
+
+
+@app.command("sync-files")
+def cmd_sync_files() -> None:
+    """Regenerate CLAUDE.md, GEMINI.md, MCP config snippets, clock hooks, and queue templates."""
+    cfg = load_config()
+    paths = apply_generated_files(cfg)
+    console.print(f"[green]Generated {len(paths)} files under {vanilla_home()}:[/green]")
+    for p in paths:
+        console.print(f"  - {p}")
+
+
+# ------------------------------------------------------------------ lanes
+
+
+@lanes_app.command("list")
+def cmd_lanes_list() -> None:
+    """List all configured lanes and their live status."""
+    cfg = load_config()
+    if not cfg.lanes:
+        console.print("[yellow]No lanes configured. Add one with `vanilla lanes add <name>`.[/yellow]")
+        return
+    table = Table(title="Build Lanes")
+    table.add_column("Name", style="bold cyan")
+    table.add_column("Weight")
+    table.add_column("Agent")
+    table.add_column("Open / Done")
+    table.add_column("Branch / State")
+    table.add_column("Folder")
+
+    for ln in cfg.lanes:
+        st = lane_status(cfg, ln)
+        state_bits = [st["branch"] if st["folder_exists"] else "[red]missing[/red]"]
+        if st["dirty_files"]:
+            state_bits.append(f"[yellow]{st['dirty_files']} dirty[/yellow]")
+        if st["stop_chain"]:
+            state_bits.append("[red]STOP-CHAIN[/red]")
+        if st["gave_up_item"]:
+            state_bits.append(f"[red]gave-up:{st['gave_up_item']}[/red]")
+        table.add_row(
+            ln.name,
+            ln.weight,
+            st["agent"],
+            f"{st['open_count']} / {st['done_count']}",
+            " | ".join(state_bits),
+            ln.folder,
+        )
+    console.print(table)
+
+
+@lanes_app.command("add")
+def cmd_lanes_add(
+    name: str = typer.Argument(..., help="Unique lane name (e.g. primary, docs, mobile)."),
+    folder: Path | None = typer.Option(None, "--folder", help="Working folder for this lane."),
+    queue: str | None = typer.Option(None, "--queue", help="Relative path to queue markdown file."),
+    weight: Literal["primary", "secondary", "accessory", "custom"] = typer.Option("custom", "--weight"),
+    agent: AgentName | None = typer.Option(None, "--agent", help="claude or gemini (default: primary)."),
+    model: str = typer.Option("", "--model", help="Default model name."),
+    effort: str = typer.Option("", "--effort", help="Default effort level."),
+    create_queue: bool = typer.Option(False, "--create-queue", help="Create the queue markdown template if missing."),
+) -> None:
+    """Add a new build lane to Vanilla."""
+    cfg = load_config()
+    base_dir = Path(cfg.project.path) if cfg.project else Path.cwd()
+    lane_folder = str((folder or (base_dir.parent / f"{base_dir.name}-{name}")).expanduser().resolve())
+    queue_file = queue or f"docs/build-queue-{name}.md"
+    lane = LaneConfig(
+        name=name,
+        folder=lane_folder,
+        queue_file=queue_file,
+        weight=weight,
+        agent=agent,
+        default_model=model,
+        default_effort=effort,
+        test_workers=cfg.hardware.recommended_test_workers,
+    )
+    try:
+        cfg.add_lane(lane)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    save_config(cfg)
+    apply_generated_files(cfg)
+
+    if create_queue:
+        target = Path(lane_folder) / queue_file
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            branch = cfg.project.default_branch if cfg.project else "main"
+            target.write_text(render_queue_template(lane, branch), encoding="utf-8")
+            console.print(f"Created queue template: {target}")
+
+    console.print(f"[green]Added lane '{name}'[/green] -> {lane_folder} ({queue_file})")
+
+
+@lanes_app.command("remove")
+def cmd_lanes_remove(
+    name: str = typer.Argument(..., help="Name of the lane to remove."),
+) -> None:
+    """Remove a lane from Vanilla configuration (never deletes files on disk)."""
+    cfg = load_config()
+    try:
+        removed = cfg.remove_lane(name)
+    except KeyError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    save_config(cfg)
+    apply_generated_files(cfg)
+    console.print(f"[green]Removed lane '{removed.name}' from config[/green] (folder left untouched: {removed.folder}).")
+
+
+@lanes_app.command("run")
+def cmd_lanes_run(
+    name: str = typer.Argument(..., help="Lane name to run."),
+    once: bool = typer.Option(False, "--once", help="Run at most one item then stop."),
+    max_items: int = typer.Option(30, "--max", help="Maximum items to run."),
+    agent: AgentName | None = typer.Option(None, "--agent", help="Override CLI agent (claude or gemini)."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Print the exact command without executing."),
+) -> None:
+    """Run the unattended build-chain loop for a lane."""
+    cfg = load_config()
+    code = run_lane(
+        cfg,
+        name,
+        once=once,
+        max_items=max_items,
+        agent_override=agent,
+        dry_run=dry_run,
+        log_fn=console.print,
+    )
+    raise typer.Exit(code=code)
+
+
+@lanes_app.command("watch")
+def cmd_lanes_watch(
+    once: bool = typer.Option(False, "--once", help="Check once and exit."),
+    every: int = typer.Option(60, "--every", help="Polling interval in seconds."),
+    min_free_ram_gb: float | None = typer.Option(None, "--min-free-ram-gb", help="RAM alert threshold."),
+) -> None:
+    """Watch lanes for STOP-CHAIN, gave-up markers, decision issues, and low RAM."""
+    cfg = load_config()
+    while True:
+        alerts = check_lane_alerts(cfg, min_free_ram_gb=min_free_ram_gb)
+        if alerts:
+            console.print(f"[bold yellow]Lane alerts ({len(alerts)}):[/bold yellow]")
+            for a in alerts:
+                console.print(f"  - {a}")
+            raise typer.Exit(code=0)
+        if once:
+            console.print("[green]All lanes quiet; nothing to report.[/green]")
+            raise typer.Exit(code=3)
+        time.sleep(every)
+
+
+# ------------------------------------------------------------------ coordinator
+
+
+@coord_app.command("start")
+def cmd_coord_start(
+    agent: AgentName | None = typer.Option(None, "--agent", help="claude or gemini."),
+    remote_control: bool = typer.Option(False, "--remote-control", help="Enable Claude Remote Control."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show the command without launching."),
+) -> None:
+    """Launch an interactive Coordinator session (Claude or Gemini)."""
+    cfg = load_config()
+    code, cmd = start_coordinator(
+        cfg, agent_override=agent, remote_control=remote_control, dry_run=dry_run
+    )
+    if dry_run:
+        console.print(" ".join(cmd))
+    raise typer.Exit(code=code)
+
+
+@coord_app.command("save-state")
+def cmd_coord_save_state(
+    state_file: Path = typer.Argument(..., help="Path to coordinator-state.md"),
+    commit: bool = typer.Option(False, "--commit", help="Commit the stamped state file in git."),
+) -> None:
+    """Validate <=100-line cap and stamp the exact host clock time on coordinator-state.md."""
+    try:
+        res = save_coordinator_state(state_file, commit=commit)
+    except Exception as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[green]State saved[/green] ({res['lines']} lines) — {res['stamped']}")
+
+
+# ------------------------------------------------------------------ weekly routines
+
+
+@routine_app.command("head-librarian")
+def cmd_routine_hl(
+    skip_agent: bool = typer.Option(False, "--skip-agent", help="Facts & health X-ray only (dry run)."),
+    agent: AgentName | None = typer.Option(None, "--agent", help="Override agent (claude or gemini)."),
+) -> None:
+    """Run the weekly Head Librarian housekeeping routine."""
+    cfg = load_config()
+    out = run_head_librarian(cfg, skip_agent=skip_agent, agent_override=agent)
+    console.print(f"[green]Head Librarian brief written:[/green] {out}")
+
+
+@routine_app.command("site-check")
+def cmd_routine_sc(
+    skip_agent: bool = typer.Option(False, "--skip-agent", help="Deterministic site facts only."),
+    agent: AgentName | None = typer.Option(None, "--agent", help="Override agent (claude or gemini)."),
+) -> None:
+    """Run the strictly read-only Coordinator Site Check."""
+    cfg = load_config()
+    out = run_site_check(cfg, skip_agent=skip_agent, agent_override=agent)
+    console.print(f"[green]Executive brief written:[/green] {out}")
+
+
+@routine_app.command("weekly")
+def cmd_routine_weekly(
+    skip_agent: bool = typer.Option(False, "--skip-agent"),
+    agent: AgentName | None = typer.Option(None, "--agent"),
+) -> None:
+    """Run the full weekly chain: Head Librarian followed by read-only Site Check."""
+    cfg = load_config()
+    if cfg.weekly_routine.head_librarian_enabled:
+        hl = run_head_librarian(cfg, skip_agent=skip_agent, agent_override=agent)
+        console.print(f"[green]Step 1 (Head Librarian):[/green] {hl}")
+    if cfg.weekly_routine.site_check_enabled:
+        sc = run_site_check(cfg, skip_agent=skip_agent, agent_override=agent)
+        console.print(f"[green]Step 2 (Site Check):[/green] {sc}")
+
+
+@routine_app.command("schedule")
+def cmd_routine_schedule() -> None:
+    """Print cron, systemd timer, and Windows Task Scheduler commands for the agreed weekly routine."""
+    cfg = load_config()
+    info = render_schedule_instructions(cfg)
+    console.print(
+        Panel(
+            f"Schedule: {info['day']} at {info['time']} (enabled={info['enabled']})\n\n"
+            f"[bold]Cron (Linux/macOS/WSL):[/bold]\n{info['cron']}\n\n"
+            f"[bold]systemd user timer:[/bold]\n{info['systemd_timer']}\n"
+            f"[bold]Windows PowerShell:[/bold]\n{info['windows_powershell']}",
+            title="[bold cyan]Weekly Routine Schedule[/bold cyan]",
+            expand=False,
+        )
+    )
+
+
+# ------------------------------------------------------------------ MCP & direct tools
+
+
+@mcp_app.command("serve")
+def cmd_mcp_serve(
+    transport: Literal["stdio", "streamable-http"] = typer.Option("stdio", "--transport"),
+) -> None:
+    """Start the Vanilla MCP server (Clock, Calculator, Librarian, Metrics, Improvements)."""
+    serve_mcp(transport=transport)
+
+
+@tools_app.command("clock")
+def cmd_tools_clock(
+    tz: str | None = typer.Option(None, "--tz", help="Optional IANA timezone (e.g. UTC, Europe/Paris)."),
+    since: str | None = typer.Option(None, "--since", help="Compute exact elapsed duration from ISO timestamp."),
+) -> None:
+    """Print exact host clock time or elapsed duration."""
+    res = clock_diff(since) if since else clock_now(tz)
+    console.print_json(json.dumps(res))
+
+
+@tools_app.command("calc")
+def cmd_tools_calc(
+    expression: str = typer.Argument(..., help="Math expression, e.g. 'pct(190000, 1000000)'"),
+) -> None:
+    """Evaluate a deterministic math expression safely."""
+    try:
+        res = calculate(expression)
+    except Exception as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print(f"{res['expression']} = [bold green]{res['formatted']}[/bold green]")
+
+
+@tools_app.command("refresh")
+def cmd_tools_refresh() -> None:
+    """Incrementally refresh the built-in Librarian index."""
+    cfg = load_config()
+    if not cfg.project:
+        console.print("[red]No project configured. Run `vanilla onboard` first.[/red]")
+        raise typer.Exit(code=1)
+    lib = BuiltinLibrarian(
+        Path(cfg.project.path),
+        vanilla_home() / "librarian" / f"{cfg.project.name}.sqlite",
+        preset=cfg.behavior_preset(),
+    )
+    stats = lib.refresh()
+    console.print_json(json.dumps(stats))
+
+
+@tools_app.command("search")
+def cmd_tools_search(
+    query: str = typer.Argument(..., help="Search query."),
+    docs: bool = typer.Option(False, "--docs", help="Search docs/specs instead of code."),
+) -> None:
+    """Search the indexed repository with the built-in Librarian."""
+    cfg = load_config()
+    if not cfg.project:
+        console.print("[red]No project configured.[/red]")
+        raise typer.Exit(code=1)
+    lib = BuiltinLibrarian(
+        Path(cfg.project.path),
+        vanilla_home() / "librarian" / f"{cfg.project.name}.sqlite",
+        preset=cfg.behavior_preset(),
+    )
+    hits = (
+        lib.search_files(query, kinds=("doc", "spec"), exclude_tests=False)
+        if docs
+        else lib.search_files(query, kinds=("app", "test"), exclude_tests=True)
+    )
+    console.print_json(json.dumps(hits))
+
+
+# ------------------------------------------------------------------ metrics, observe, improve
+
+
+@app.command("metrics")
+def cmd_metrics(
+    days: int = typer.Option(7, "--days", help="Lookback window in days."),
+    claude_sessions: bool = typer.Option(False, "--claude-sessions", help="Also scan local Claude Code session logs."),
+) -> None:
+    """Display light workflow metrics (runs, retries, context fill, MCP tool usage)."""
+    cfg = load_config()
+    summary = summarize_metrics(days=days, db_path=metrics_db_path())
+    console.print_json(json.dumps(summary))
+    if claude_sessions and cfg.project:
+        sessions = scan_claude_project_sessions(
+            cfg.project.path, sessions_base=cfg.metrics.claude_sessions_dir, days=days
+        )
+        console.print(f"\nRecent Claude Code sessions ({len(sessions)}):")
+        console.print_json(json.dumps(sessions[:10]))
+
+
+@app.command("observe")
+def cmd_observe(
+    days: int = typer.Option(14, "--days", help="Lookback window in days."),
+    no_save: bool = typer.Option(False, "--no-save", help="Preview observations without writing to the ledger."),
+) -> None:
+    """Analyze workflow metrics over time and propose concrete improvements."""
+    cfg = load_config()
+    report = observe_workflow(cfg, days=days, persist=not no_save)
+    obs = report["observations"]
+    if not obs:
+        console.print(f"[green]No bottlenecks detected across the last {days} days.[/green]")
+        return
+    table = Table(title=f"Workflow Observations (last {days} days)")
+    table.add_column("ID", justify="right")
+    table.add_column("Category")
+    table.add_column("Proposal", style="bold")
+    table.add_column("Recommendation")
+    for item in obs:
+        table.add_row(
+            str(item.get("id", "-")),
+            item["category"],
+            item["title"],
+            item["recommendation"],
+        )
+    console.print(table)
+
+
+@improve_app.command("request")
+def cmd_improve_request(
+    title: str = typer.Argument(..., help="Short summary of the improvement."),
+    description: str = typer.Option("", "--desc", "-d", help="Details or motivation."),
+    category: str = typer.Option("workflow", "--category", "-c", help="workflow|sizing|model|search|tools|lanes"),
+) -> None:
+    """Submit a user improvement request for Vanilla or your workflow."""
+    item = add_improvement(
+        title=title,
+        description=description or title,
+        source="user",
+        category=category,
+    )
+    console.print(f"[green]Logged improvement #{item['id']}[/green] [{item['status']}]: {item['title']}")
+
+
+@improve_app.command("list")
+def cmd_improve_list(
+    status: str | None = typer.Option(None, "--status", help="Filter by status."),
+    source: str | None = typer.Option(None, "--source", help="Filter by source: user or observer."),
+) -> None:
+    """List user improvement requests and observer proposals."""
+    items = list_improvements(status=status, source=source)
+    if not items:
+        console.print("[dim]No improvement items logged yet.[/dim]")
+        return
+    table = Table(title="Improvement Backlog (User Requests & Observer Proposals)")
+    table.add_column("ID", justify="right", style="cyan")
+    table.add_column("Source")
+    table.add_column("Category")
+    table.add_column("Status")
+    table.add_column("Title", style="bold")
+    table.add_column("Recommendation / Description")
+    for it in items:
+        table.add_row(
+            str(it["id"]),
+            it["source"],
+            it["category"],
+            it["status"],
+            it["title"],
+            it["recommendation"] or it["description"],
+        )
+    console.print(table)
+
+
+@improve_app.command("accept")
+def cmd_improve_accept(
+    item_id: int = typer.Argument(..., help="Improvement ID to accept."),
+    notes: str = typer.Option("", "--notes"),
+) -> None:
+    """Accept an improvement request or observer proposal."""
+    item = update_improvement_status(item_id, "accepted", notes=notes)
+    console.print(f"[green]Improvement #{item['id']} marked accepted.[/green]")
+
+
+@improve_app.command("apply")
+def cmd_improve_apply(
+    item_id: int = typer.Argument(..., help="Improvement ID to mark applied."),
+    notes: str = typer.Option("", "--notes"),
+) -> None:
+    """Mark an improvement as applied."""
+    item = update_improvement_status(item_id, "applied", notes=notes)
+    console.print(f"[green]Improvement #{item['id']} marked applied.[/green]")
+
+
+@improve_app.command("dismiss")
+def cmd_improve_dismiss(
+    item_id: int = typer.Argument(..., help="Improvement ID to dismiss."),
+    notes: str = typer.Option("", "--notes"),
+) -> None:
+    """Dismiss a proposal or request."""
+    item = update_improvement_status(item_id, "dismissed", notes=notes)
+    console.print(f"[yellow]Improvement #{item['id']} dismissed.[/yellow]")
+
+
+if __name__ == "__main__":
+    app()
