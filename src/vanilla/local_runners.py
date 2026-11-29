@@ -408,7 +408,12 @@ def _is_immediate_brake_condition(snap: ResourceSnapshot, cfg: VanillaConfig) ->
         return True
     if cfg.resource_guard.pause_on_game_detected and snap.detected_foreground_apps:
         return True
-    if snap.ram_available_gb < cfg.resource_guard.min_free_ram_gb:
+    effective_ram_floor = (
+        min(cfg.resource_guard.min_free_ram_gb, round(max(1.0, snap.ram_total_gb * 0.15), 1))
+        if snap.ram_total_gb > 0
+        else cfg.resource_guard.min_free_ram_gb
+    )
+    if snap.ram_available_gb < effective_ram_floor:
         return True
     return any(
         g.temperature_c is not None and g.temperature_c >= cfg.resource_guard.gpu_temp_warn_c
@@ -670,9 +675,14 @@ def apply_agentic_decision_with_safety_floor(
     The model can NEVER override thermal protection (>= gpu_temp_warn_c), critical low RAM,
     or manual Gaming Mode pause back to `full_speed`.
     """
+    effective_ram_floor = (
+        min(cfg.resource_guard.min_free_ram_gb, round(max(1.0, snap.ram_total_gb * 0.15), 1))
+        if snap.ram_total_gb > 0
+        else cfg.resource_guard.min_free_ram_gb
+    )
     hard_standstill = (
         snap.manual_pause_active
-        or snap.ram_available_gb < cfg.resource_guard.min_free_ram_gb
+        or snap.ram_available_gb < effective_ram_floor
         or any(
             g.temperature_c is not None and g.temperature_c >= cfg.resource_guard.gpu_temp_warn_c
             for g in snap.gpus

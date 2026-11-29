@@ -324,9 +324,15 @@ def evaluate_throttle(
                 f"GPU thermal protection ({g.name} at {g.temperature_c}°C >= {guard.gpu_temp_warn_c}°C)."
             )
 
-    if snap.ram_available_gb < guard.min_free_ram_gb:
+    # Scale RAM floor sensibly on 8 GB laptops / Macs (never demand 4 GB free on an 8 GB machine)
+    effective_ram_floor = (
+        min(guard.min_free_ram_gb, round(max(1.0, snap.ram_total_gb * 0.15), 1))
+        if snap.ram_total_gb > 0
+        else guard.min_free_ram_gb
+    )
+    if snap.ram_available_gb < effective_ram_floor:
         standstill_reasons.append(
-            f"Low free RAM ({snap.ram_available_gb:.1f} GB available < {guard.min_free_ram_gb:.1f} GB floor)."
+            f"Low free RAM ({snap.ram_available_gb:.1f} GB available < {effective_ram_floor:.1f} GB floor)."
         )
 
     if snap.cpu_pct >= guard.cpu_pause_pct:

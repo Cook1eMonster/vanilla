@@ -96,9 +96,13 @@ def test_throttle_full_speed_throttled_and_gaming_standstill():
     assert gpu_busy.state == "standstill"
     assert gpu_busy.allow_gpu_librarian is False
 
-    # 5. Low free RAM -> STANDSTILL
+    # 5. Low free RAM on 32 GB desktop (< 4 GB floor) -> STANDSTILL
     low_ram = evaluate_throttle(_base_snap(ram_available_gb=2.1), guard, base_workers=6)
     assert low_ram.state == "standstill"
+
+    # 5b. 8 GB MacBook / light laptop with 2.2 GB free (> 15% = 1.2 GB adaptive floor) -> MUST NOT deadlock!
+    macbook_8gb = evaluate_throttle(_base_snap(ram_total_gb=8.0, ram_available_gb=2.2, gpus=[]), guard, base_workers=2)
+    assert macbook_8gb.state == "full_speed"
 
     # 6. Manual pause -> STANDSTILL
     manual = evaluate_throttle(_base_snap(manual_pause_active=True), guard, base_workers=6)
