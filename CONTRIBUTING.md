@@ -5,7 +5,7 @@ Thanks for helping improve **Vanilla**!
 ## Development Setup
 
 ```bash
-git clone https://github.com/<your-org>/vanilla.git
+git clone https://github.com/Cook1eMonster/vanilla.git
 cd vanilla
 uv sync
 ```

@@ -27,7 +27,7 @@ Vanilla wraps your terminal AI coding agents (`claude`, `gemini`, or both) with 
 Requires Python 3.12+ and [`uv`](https://docs.astral.sh/uv/) (plus at least one of [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or [Gemini CLI](https://github.com/google-gemini/gemini-cli)).
 
 ```bash
-git clone https://github.com/<your-org>/vanilla.git
+git clone https://github.com/Cook1eMonster/vanilla.git
 cd vanilla
 uv sync
 uv run vanilla onboard
