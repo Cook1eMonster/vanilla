@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
+from platform import system as platform_system
 from typing import Literal
 
 import typer
@@ -70,6 +71,9 @@ from vanilla.launcher import (
     check_core_tools,
     create_desktop_shortcut,
     ensure_docker_running,
+    install_missing,
+    is_dev_mode,
+    set_dev_mode,
 )
 from vanilla.local_runners import (
     compute_optimal_runner_plan,
@@ -343,6 +347,8 @@ def cmd_start(
 
     cfg = load_config()
     console.print(f"[bold cyan]Vanilla[/bold cyan] {__version__}")
+    if is_dev_mode():
+        console.print("[dim]Developer mode is on (`vanilla shortcut --no-dev` turns it off).[/dim]")
 
     # 1. Is there a newer Vanilla? Nothing is installed unless the person types `update`.
     if cfg.launcher.check_updates and not no_update_check:
@@ -383,6 +389,19 @@ def cmd_start(
         table.add_row(item.name, badges[item.state], item.detail + (f"  →  {item.fix}" if item.fix else ""))
     console.print(table)
 
+    # 2a. Something Vanilla cannot work without is missing: offer to install it, with the vendor's own installer.
+    installable = [c for c in checks if c.state == "missing" and c.install]
+    if installable:
+        names = ", ".join(c.name for c in installable)
+        if _stdin_is_interactive():
+            if typer.confirm(f"Missing: {names}. Install now?", default=True):
+                for name, ok in install_missing(checks):
+                    console.print(f"  {name}: " + ("[green]installed[/green]" if ok else "[red]could not be installed[/red]"))
+                if any(c.name == "git" for c in installable) and platform_system() == "Darwin":
+                    console.print("A window opened to install Apple's tools. When it finishes, open Vanilla again.")
+        else:
+            console.print(f"Missing: {names}. Open Vanilla from its shortcut to install them, or run `vanilla setup --apply`.")
+
     # 2b. Offer the GPU Librarian once, on a computer whose hardware was measured as able to run it.
     if (
         cfg.onboarded
@@ -411,7 +430,14 @@ def cmd_start(
 
 
 @app.command("shortcut", rich_help_panel="Advanced / Automation")
-def cmd_shortcut() -> None:
+def cmd_shortcut(
+    dev: bool | None = typer.Option(
+        None,
+        "--dev/--no-dev",
+        help="Developer mode: when Vanilla fails to start, the shortcut offers to open Claude on Vanilla's own code. "
+        "Off unless turned on; meant for whoever maintains Vanilla, not for everyday users.",
+    ),
+) -> None:
     """Put a Vanilla shortcut on the Desktop: double-click it to check for updates, start Docker and open the cockpit."""
     root = install_root()
     if root is None:
@@ -419,9 +445,17 @@ def cmd_shortcut() -> None:
             "[red]This copy of Vanilla was not installed with `git clone`, so a shortcut cannot point at it.[/red]"
         )
         raise typer.Exit(code=1)
+    if dev is not None:
+        set_dev_mode(dev)
     path = create_desktop_shortcut(root)
     console.print(f"[green]Shortcut created:[/green] {path}")
     console.print("Double-click it to open Vanilla. It is safe to delete; run `vanilla shortcut` to make it again.")
+    if is_dev_mode():
+        console.print(
+            "[yellow]Developer mode is on:[/yellow] if Vanilla fails to start, the shortcut offers to open Claude on "
+            "Vanilla's own code. Changes made that way stop this copy from updating itself until they are published "
+            "or undone. Turn it off with `vanilla shortcut --no-dev`."
+        )
 
 
 @app.command("home", rich_help_panel="Everyday Cockpit")

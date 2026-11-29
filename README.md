@@ -51,6 +51,24 @@ uv sync
 uv run vanilla onboard
 ```
 
+### One-step install on a new computer
+
+Nothing installed yet? This checks for git, uv, Claude Code and GitHub's `gh`, shows what is missing, installs it after you say yes (each with its vendor's own installer), downloads Vanilla into `~/vanilla` and puts the shortcut on the Desktop.
+
+macOS and Linux:
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/Cook1eMonster/vanilla/main/install.sh)
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/Cook1eMonster/vanilla/main/install.ps1 -OutFile install.ps1; powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+Add `--check` (`-Check` on Windows) to only see what is installed and what is missing. After that, the Desktop shortcut keeps checking on every start, and offers to install anything Vanilla cannot work without.
+
 ### Desktop shortcut & updates
 
 ```bash
@@ -63,6 +81,8 @@ Double-clicking the shortcut opens a terminal and runs `vanilla start`, which:
 2. **Checks the tools it needs** (git, uv, an AI assistant) and **starts Docker** in the background if it is installed but not running.
 3. **Runs first-time setup** if this computer has not been onboarded yet.
 4. **Opens the cockpit** and leaves a prompt ready for `vanilla ...` commands.
+
+If Vanilla cannot start, the shortcut's window stays open and says so. For whoever maintains Vanilla there is a developer mode (`vanilla shortcut --dev`, off by default): the shortcut then also offers to open Claude on Vanilla's own code, with a prompt that points it at `docs/dev/mac-first-run.md`.
 
 You can also run `vanilla update` (or `vanilla update --check`) yourself at any time. An update only ever moves this copy forward to exactly what was published on `main`; a copy with hand-made changes, or on another branch, is left untouched and told why. Turn either behaviour off under `launcher:` in `~/.vanilla/config.yaml` (`check_updates`, `start_docker`).
 
@@ -146,7 +166,7 @@ vanilla delivery token
 vanilla runners pin [--pull]
 
 # Desktop shortcut, launcher & self-update
-vanilla shortcut
+vanilla shortcut [--dev|--no-dev]
 vanilla start [--no-update-check] [--no-docker]
 vanilla update [--check]
 
