@@ -36,6 +36,7 @@ from vanilla.metrics import metrics_db_path, record_tool_call, summarize_metrics
 from vanilla.observer import add_improvement, ledger_db_path, list_improvements, observe_workflow
 from vanilla.ops import inspect_production_ops, run_maintenance_check, setup_ops_service
 from vanilla.researcher import ResearchDomain, build_research_strategy, run_research
+from vanilla.safety import scan_for_secrets_and_pii
 from vanilla.skills_manager import (
     render_active_skills_block,
     route_skills_for_task,
@@ -583,6 +584,16 @@ def build_mcp_server(cfg: VanillaConfig | None = None, home: Path | None = None)
             },
             indent=2,
         )
+
+    @mcp.tool(
+        description="Scan the project repository for accidentally exposed API keys, private keys, tracked `.env` files, or real personal emails before committing or pushing."
+    )
+    def safety_check(path: str | None = None, include_pii_warnings: bool = True) -> str:
+        t0 = time.monotonic()
+        target = Path(path) if path else (Path(config.project.path) if config.project else Path.cwd())
+        res = scan_for_secrets_and_pii(target, include_pii_warnings=include_pii_warnings)
+        _track("safety_check", str(target), len(res["findings"]), t0)
+        return json.dumps(res, indent=2)
 
     @mcp.tool(description="Analyze recent light metrics and propose concrete workflow improvements.")
     def workflow_observe(days: int = 14) -> str:

@@ -28,6 +28,7 @@ src/vanilla/
 ├── studio.py             Vanilla Studio Home Page terminal, OpenSpec proposal/tasks compiler, and background Coordinator inbox
 ├── design_canvas.py      <=3 UI inspiration sites, 01/02/03 animation loader, Figma-style local HTTP mockup canvas & Kanban board HTML
 ├── factory_runner.py     Goal->MVP blueprint reconciliation and one-command `vanilla go [--autopilot]` factory launcher with completion report & chime
+├── safety.py             Do-No-Harm policy rules and offline secret/PII leak scanner (`vanilla safety check` + automatic pre-flight guard in `vanilla go`)
 ├── credentials.py        Non-agentic Anthropic & Google auth detection, account guides, and chmod-600 `~/.vanilla/.env` storage
 ├── onboarding/
 │   ├── state.py          OnboardingState TypedDict & strict prerequisite invariant guards (2 phases, 14 ordered steps)

@@ -75,6 +75,7 @@ from vanilla.routines import (
     run_weekly_ceo,
     run_weekly_research,
 )
+from vanilla.safety import scan_for_secrets_and_pii
 from vanilla.skills_manager import (
     list_builtin_skills,
     render_active_skills_block,
@@ -108,6 +109,7 @@ skills_app = typer.Typer(help="Dynamic skill router (`software-engineer` always 
 context_app = typer.Typer(help="20%-40% context window auto-manager and seamless fresh-window handoff capsules.")
 mcp_app = typer.Typer(help="Run Vanilla's MCP server (Clock, Calculator, Librarian, Researcher, Accountant, Ops, Studio, Skills, Context).")
 tools_app = typer.Typer(help="Direct terminal access to Clock, Calculator, and Librarian.")
+safety_app = typer.Typer(help="Accidental-harm protection: scan for leaked API keys, private keys, tracked .env & personal emails.")
 improve_app = typer.Typer(help="User improvement requests and autonomous observer proposals.")
 
 app.add_typer(lanes_app, name="lanes")
@@ -121,6 +123,7 @@ app.add_typer(skills_app, name="skills")
 app.add_typer(context_app, name="context")
 app.add_typer(mcp_app, name="mcp")
 app.add_typer(tools_app, name="tools")
+app.add_typer(safety_app, name="safety")
 app.add_typer(improve_app, name="improve")
 
 console = Console()
@@ -339,6 +342,31 @@ def cmd_go(
             "(run `vanilla coordinator inbox`)."
         )
     raise typer.Exit(code=res["exit_code"])
+
+
+@safety_app.command("check")
+def cmd_safety_check(
+    path: Path | None = typer.Argument(None, help="Folder to scan (defaults to configured project or current directory)."),
+    no_pii: bool = typer.Option(False, "--no-pii", help="Skip soft personal-email warnings (check hard secrets only)."),
+) -> None:
+    """Scan a project for exposed API keys, private keys, tracked `.env` files, and non-synthetic emails."""
+    cfg = load_config()
+    target = path or (Path(cfg.project.path) if cfg.project else Path.cwd())
+    res = scan_for_secrets_and_pii(target, include_pii_warnings=not no_pii)
+    if not res["findings"]:
+        console.print(f"[green]Safety check clean:[/green] 0 leaks found across {res['scanned_files']} file(s) in {res['root']}.")
+        return
+    table = Table(title=f"Vanilla Safety Check — {res['root']}")
+    table.add_column("Severity", style="bold")
+    table.add_column("Rule")
+    table.add_column("Location")
+    table.add_column("Action")
+    for f in res["findings"]:
+        sev_style = "[red]ERROR[/red]" if f["severity"] == "error" else "[yellow]WARN[/yellow]"
+        table.add_row(sev_style, f["rule"], f"{f['path']}:{f['line']}", f["message"])
+    console.print(table)
+    if not res["ok"]:
+        raise typer.Exit(code=2)
 
 
 @skills_app.command("list")

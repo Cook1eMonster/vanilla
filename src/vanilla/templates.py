@@ -8,6 +8,7 @@ from pathlib import Path
 
 from vanilla.agents.registry import get_backend
 from vanilla.config import AgentName, ExperienceLevel, LaneConfig, VanillaConfig, vanilla_home
+from vanilla.safety import DO_NO_HARM_RULES
 from vanilla.tools.clock import render_clock_hook_bash, render_clock_hook_powershell
 
 
@@ -46,6 +47,13 @@ def render_agent_instructions(cfg: VanillaConfig, agent: AgentName) -> str:
         lines.append(f"- **Owner profile:** {who}.")
     if cfg.user.autonomy_notes:
         lines.append(f"- **Autonomy boundary:** {cfg.user.autonomy_notes}")
+
+    lines += ["", "## Responsible Use & Safety Boundary (Do No Harm)"]
+    for rule in DO_NO_HARM_RULES:
+        lines.append(f"- {rule}")
+    lines.append(
+        f"- Run `{mcp_prefix}safety_check` (or `vanilla safety check`) before pushing to catch leaked API keys, `.env` files, or real personal emails."
+    )
 
     lines += [
         "",

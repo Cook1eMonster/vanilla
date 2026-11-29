@@ -100,8 +100,9 @@ vanilla skills search "postgres migrations"
 vanilla context check [--tokens 380000]
 vanilla context rotate studio --goal "..." --next "..."
 
-# Plain-English help, hardware upkeep & mature-project ops autopilot
+# Plain-English help, safety leak check, hardware upkeep & mature-project ops autopilot
 vanilla explain [term]
+vanilla safety check [path]
 vanilla maintain [--apply]
 vanilla ops status
 vanilla ops setup dependabot --apply
@@ -221,4 +222,4 @@ uv run pytest -v
 uv run ruff check src tests
 ```
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) and [CONTRIBUTING.md](CONTRIBUTING.md) to get involved. MIT Licensed.
+See [ARCHITECTURE.md](ARCHITECTURE.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [ETHICS.md](ETHICS.md) (our **Do No Harm** commitment & accidental-leak safety guardrails). [MIT Licensed](LICENSE).

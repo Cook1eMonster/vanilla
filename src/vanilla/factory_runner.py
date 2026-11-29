@@ -21,6 +21,7 @@ from typing import Any
 
 from vanilla.config import VanillaConfig, vanilla_home
 from vanilla.lanes import lane_status, run_lane
+from vanilla.safety import scan_for_secrets_and_pii
 from vanilla.studio import list_coordinator_inbox
 from vanilla.tools.clock import clock_now
 
@@ -176,6 +177,38 @@ def run_factory_go(
     mode = "autopilot" if autopilot else "supervised"
     extra = AUTOPILOT_POSTURE if autopilot else ""
     pending_inbox = list_coordinator_inbox(status="pending", home=resolved_home)
+
+    # Pre-flight secret leak guard: protect beginners/kids from pushing exposed keys or tracked `.env`
+    if cfg.project and Path(cfg.project.path).is_dir():
+        safety = scan_for_secrets_and_pii(Path(cfg.project.path))
+        if not safety["ok"]:
+            log_fn(
+                f"SAFETY STOP: Found {safety['errors']} exposed secret(s) in {cfg.project.path}. "
+                "Fix them before launching build lanes (run `vanilla safety check` for exact lines):"
+            )
+            for f in safety["findings"]:
+                if f["severity"] == "error":
+                    log_fn(f"  - [{f['rule']}] {f['path']}:{f['line']} — {f['message']}")
+            report_path = _write_completion_report(
+                cfg,
+                mode=mode,
+                lane_results=[],
+                pending_inbox=pending_inbox,
+                home=resolved_home,
+            )
+            return {
+                "mode": mode,
+                "autopilot": autopilot,
+                "dry_run": dry_run,
+                "lanes_run": [],
+                "pending_inbox_count": len(pending_inbox),
+                "stopped_for_decision": True,
+                "safety_blocked": True,
+                "safety_findings": safety["findings"],
+                "all_done": False,
+                "report_path": str(report_path),
+                "exit_code": 2,
+            }
 
     enabled_lanes = [ln for ln in cfg.lanes if ln.enabled]
     lane_results: list[dict[str, Any]] = []

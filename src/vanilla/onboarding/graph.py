@@ -571,10 +571,15 @@ def build_onboarding_graph(
                 pass
 
         if gh_logged_in:
-            prompter.show_info(f"GitHub: signed in ({gh_account or 'OK'}).")
+            prompter.show_info(
+                f"GitHub: signed in ({gh_account or 'OK'}).\n"
+                "Safety default: When creating a new GitHub repo, always start private "
+                "(`gh repo create <name> --private`) so private data or unfinished work is never exposed accidentally."
+            )
         else:
             prompter.show_info(
-                "GitHub not signed in: create a free account at https://github.com/signup, then run `gh auth login`."
+                "GitHub not signed in: create a free account at https://github.com/signup, then run `gh auth login`.\n"
+                "Safety default: Always create new project repos as PRIVATE (`gh repo create <name> --private`) until you explicitly choose to publish."
             )
 
         proj_path = Path(proj.path)
