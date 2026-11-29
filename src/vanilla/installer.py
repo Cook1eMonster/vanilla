@@ -245,12 +245,22 @@ def build_install_plan(
     for agent in agents:
         installed = _is_installed(agent.value)
         pkg = RELIABLE_SPECS[agent.value]
+        command = ["npm", "install", "-g", pkg]
+        spec = pkg
+        if agent == AgentName.CLAUDE:
+            # Claude Code's own installer is the vendor's recommended route and needs no Node.js.
+            spec = "native installer (claude.ai)"
+            command = (
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://claude.ai/install.ps1 | iex"]
+                if env.os_name.lower() == "windows"
+                else ["bash", "-c", "curl -fsSL https://claude.ai/install.sh | bash"]
+            )
         actions.append(
             InstallAction(
                 component=agent.value,
                 reason=f"Selected terminal AI CLI ({agent.value})",
-                version_spec=pkg,
-                command=["npm", "install", "-g", pkg],
+                version_spec=spec,
+                command=command,
                 already_installed=installed,
                 optional=False,
             )

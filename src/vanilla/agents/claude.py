@@ -27,7 +27,7 @@ class ClaudeBackend(AgentBackend):
         return "CLAUDE.md"
 
     def install_hint(self) -> str:
-        return "npm install -g @anthropic-ai/claude-code   (or see https://docs.anthropic.com/en/docs/claude-code)"
+        return "curl -fsSL https://claude.ai/install.sh | bash   (Windows and other options: https://code.claude.com/docs/en/setup)"
 
     def extra_env(self, req: AgentRunRequest) -> dict[str, str]:
         env: dict[str, str] = {}

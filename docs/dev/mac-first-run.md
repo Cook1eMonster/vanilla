@@ -24,6 +24,16 @@ Done means: a person can double-click the Desktop shortcut, the Librarian starts
 - In `external` mode Vanilla's own Librarian tools forward to that server and fall back to keyword search whenever it does not answer. `vanilla tools librarian` says which one is answering and why.
 - `librarian-mcp` is a **private** repository, the sibling of the one Vanilla was cloned from. This Mac's GitHub login (`gh auth status`) must be able to read it.
 
+## Getting Vanilla onto the Mac
+
+If Vanilla is not on this Mac yet, the owner runs the one-step installer in Terminal first, then opens Claude Code in `~/vanilla`:
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/Cook1eMonster/vanilla/main/install.sh)
+```
+
+It checks for git, uv, Claude Code and `gh`, installs what is missing after a yes, clones Vanilla and creates the Desktop shortcut. **This script has never installed anything on a real Mac either**: only its syntax and its report-only mode are exercised, by the test suite on GitHub's macOS and Linux machines. If it fails, that is the first thing to fix (`install.sh` in the repository root; `--check` reports without changing anything).
+
 ## Before you start, check
 
 1. The file `src/vanilla/managed_librarian.py` exists in the Vanilla folder. If it does not, this copy predates the work (it was probably cloned from `main` before the pull request was merged): ask the owner which branch to use.
@@ -60,6 +70,8 @@ Check these first when something misbehaves.
 - **"Indexed" detection.** Vanilla treats the project as indexed when `~/.vanilla/managed-librarian/data/<collection>/index.db` exists.
 - **Config changes.** When `repos.yaml` changes, the running server does not reload it. Vanilla only tells the person to restart it.
 - **Fallback detection.** The bridge recognises "not indexed" from the sentence the server returns (`_NOT_SERVED_MARKERS` in `tools/external_librarian.py`).
+- **First install.** On a Mac without Apple's Command Line Tools, `install.sh` opens Apple's install window and stops, expecting to be run again afterwards. Without Homebrew it offers to install it (default no), and skips `gh` if declined; without `gh` signed in, the private Librarian cannot be cloned.
+- **Installing from `vanilla start`.** When git or an AI assistant is missing, `vanilla start` offers to install it (`launcher.install_command`). Untested on a Mac.
 - **Docker.** `open -g -a Docker` is untested. On 16 GB, Docker plus the models plus a build lane may be too much; measure it.
 
 ## Measure and write down
@@ -71,7 +83,7 @@ Add a dated "Results" section at the bottom of this file with: macOS and Python 
 - **Two repositories, two pull requests.** A fix in Vanilla goes on a new branch and a pull request in Vanilla; a fix in the Librarian goes on a branch and a pull request in `librarian-mcp` (work in `~/.vanilla/managed-librarian/librarian-mcp`, or a separate clone). Never push to `main` in either.
 - **Vanilla is public and the Librarian is private.** Do not copy anything from the Librarian's repository into Vanilla: no configuration, no project names, no addresses.
 - **Keep it simple and safe by default.** The people who will use this are novices. A fix that adds a command or a setting needs a good reason; a risky option must be off unless someone turns it on.
-- **Tests must not touch the real machine.** `VANILLA_SKIP_DOCKER=1` and `VANILLA_SKIP_EXTERNAL_LIBRARIAN=1` exist for this; stub anything that starts a process.
+- **Tests must not touch the real machine.** `tests/conftest.py` sets `VANILLA_SKIP_DOCKER`, `VANILLA_SKIP_INSTALL` and `VANILLA_SKIP_EXTERNAL_LIBRARIAN` for every test; anything new that starts a process or installs software must honour a flag like these, and be stubbed in its tests.
 - **Report honestly.** If a step could not be verified, say so in the Results section.
 
 ## Undo
