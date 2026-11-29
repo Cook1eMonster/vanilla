@@ -349,6 +349,68 @@ def test_instant_brakes_and_hysteresis_gas_pedal_recovery(tmp_path: Path):
     assert [a["action"] for a in sync["actions"]] == ["reenable_start", "restore_cpus"]
 
 
+def test_brief_cpu_gpu_spikes_are_ignored_until_sustained_30s(tmp_path: Path):
+    home = tmp_path / "shome"
+    cfg = VanillaConfig(project=ProjectConfig(name="demo", path=str(tmp_path)))
+    cfg.resource_guard.brake_sustained_sec = 30
+    save_config(cfg, home=home)
+
+    t0 = 1_700_001_000.0
+    gpu_spike = ResourceSnapshot(
+        sampled_at="2026-11-29T14:40:00+01:00",
+        cpu_pct=82.0,
+        ram_total_gb=32.0,
+        ram_available_gb=18.0,
+        ram_used_pct=44.0,
+        swap_used_pct=2.0,
+        disk_free_gb=200.0,
+        gpus=[
+            GpuLiveStats(
+                name="RTX 3080",
+                utilization_pct=70.0,
+                vram_used_mb=6500,
+                vram_total_mb=12288,
+                vram_used_pct=52.9,
+                temperature_c=64,
+            )
+        ],
+    )
+    calm = ResourceSnapshot(
+        sampled_at="2026-11-29T14:40:15+01:00",
+        cpu_pct=15.0,
+        ram_total_gb=32.0,
+        ram_available_gb=22.0,
+        ram_used_pct=31.0,
+        swap_used_pct=2.0,
+        disk_free_gb=200.0,
+    )
+    raw_spike = evaluate_throttle(gpu_spike, cfg.resource_guard, base_workers=4)
+    raw_calm = evaluate_throttle(calm, cfg.resource_guard, base_workers=4)
+    assert raw_spike.state == "standstill"
+
+    # 1. Spike starts at t0 -> stays FULL SPEED (debouncing)
+    d0, m0 = apply_recovery_hysteresis(gpu_spike, raw_spike, cfg, home=home, now_epoch=t0)
+    assert d0.state == "full_speed"
+    assert m0["transition"] == "spike_debouncing"
+
+    # 2. Still spiking at t0 + 15s (< 30s) -> still ignored, 0 false braking
+    d1, m1 = apply_recovery_hysteresis(gpu_spike, raw_spike, cfg, home=home, now_epoch=t0 + 15.0)
+    assert d1.state == "full_speed"
+    assert m1["waiting_brake_sec"] == 15
+
+    # 3. Spike drops at t0 + 20s -> resets cleanly; a new spike at t0 + 25s starts fresh
+    apply_recovery_hysteresis(calm, raw_calm, cfg, home=home, now_epoch=t0 + 20.0)
+    d_fresh, m_fresh = apply_recovery_hysteresis(gpu_spike, raw_spike, cfg, home=home, now_epoch=t0 + 25.0)
+    assert d_fresh.state == "full_speed"
+    assert m_fresh["waiting_brake_sec"] == 30
+
+    # 4. Now sustained for 32s (>= 30s) -> TRIPS THE BRAKES!
+    d_trip, m_trip = apply_recovery_hysteresis(gpu_spike, raw_spike, cfg, home=home, now_epoch=t0 + 57.0)
+    assert d_trip.state == "standstill"
+    assert m_trip["waiting_brake_sec"] == 0
+    assert "sustained high utilization" in d_trip.reasons[0].lower()
+
+
 def test_runners_cli_and_mcp_tools(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("VANILLA_SKIP_DOCKER", "1")
     monkeypatch.setenv("VANILLA_SKIP_WSL_TASKLIST", "1")

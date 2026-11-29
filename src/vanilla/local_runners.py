@@ -401,6 +401,20 @@ def _throttle_state_file(home: Path) -> Path:
     return d / "throttle-state.json"
 
 
+def _is_immediate_brake_condition(snap: ResourceSnapshot, cfg: VanillaConfig) -> bool:
+    """Conditions that bypass the 30s sustained-load debounce and brake immediately (0s delay)."""
+    if snap.manual_pause_active:
+        return True
+    if cfg.resource_guard.pause_on_game_detected and snap.detected_foreground_apps:
+        return True
+    if snap.ram_available_gb < cfg.resource_guard.min_free_ram_gb:
+        return True
+    return any(
+        g.temperature_c is not None and g.temperature_c >= cfg.resource_guard.gpu_temp_warn_c
+        for g in snap.gpus
+    )
+
+
 def apply_recovery_hysteresis(
     snap: ResourceSnapshot,
     raw_decision: ThrottleDecision,
@@ -409,14 +423,16 @@ def apply_recovery_hysteresis(
     home: Path | None = None,
     now_epoch: float | None = None,
 ) -> tuple[ThrottleDecision, dict[str, Any]]:
-    """Instant brakes on load; smooth hysteresis-protected gas pedal when resources free up again.
+    """Symmetric Swiss-clock hysteresis: debounced braking on brief spikes + smooth gas-pedal recovery.
 
-    - Dropping down (`full_speed` -> `throttled`/`standstill`): applies IMMEDIATELY (0s delay) so
-      games never stutter.
-    - Pushing the gas pedal back UP (`standstill`/`throttled` -> `full_speed`): verifies resources
-      stay comfortably free for `recovery_stable_sec` (default 90s, avoiding false restarts during
-      brief game loading screens), then transitions cleanly to `full_speed`, re-enables all runners,
-      restores full CPUs/workers/GPU Librarian, and resets the agentic cooldown for the next session.
+    - **Immediate brakes (`0s`):** manual Gaming Mode pause, known game detected, GPU overheating,
+      or critical low RAM.
+    - **Sustained-load brakes (`brake_sustained_sec`, default `30s`):** brief CPU/GPU/VRAM spikes
+      are ignored so opening a browser or short compile bursts never prematurely stop runners or
+      spend agentic tokens; only sustained load (`>= 30s`) trips the brakes.
+    - **Gas pedal recovery (`recovery_stable_sec`, default `90s`):** confirms resources stay free
+      before ramping back up to `full_speed` (re-enables runners, full CPUs, GPU Librarian & resets
+      the agentic cooldown).
     """
     resolved_home = home or vanilla_home()
     sfile = _throttle_state_file(resolved_home)
@@ -429,25 +445,104 @@ def apply_recovery_hysteresis(
             prev = {}
 
     prev_state = str(prev.get("state") or "full_speed")
+    brake_needed = max(0, int(cfg.resource_guard.brake_sustained_sec))
     stable_needed = max(0, int(cfg.resource_guard.recovery_stable_sec))
 
-    # Case 1: High load / gaming / thermal / low RAM -> INSTANT BRAKES
+    # Case 1: High load / gaming / thermal / low RAM
     if raw_decision.state != "full_speed":
+        # Immediate brake if already throttled/paused OR if it's an unambiguous emergency/game
+        if prev_state != "full_speed" or brake_needed == 0 or _is_immediate_brake_condition(snap, cfg):
+            sfile.write_text(
+                json.dumps(
+                    {"state": raw_decision.state, "busy_since": None, "free_since": None, "updated_epoch": now_ts},
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            return raw_decision, {
+                "transition": f"{prev_state}->{raw_decision.state}",
+                "gas_pedal_applied": False,
+                "waiting_brake_sec": 0,
+                "waiting_recovery_sec": 0,
+            }
+
+        # Pure CPU/GPU/VRAM spike while at full_speed -> require sustained load for `brake_sustained_sec` (30s)
+        busy_since = prev.get("busy_since")
+        if busy_since is None:
+            busy_since = now_ts
+        elapsed_busy = max(0.0, now_ts - float(busy_since))
+
+        if elapsed_busy < brake_needed:
+            remaining_b = int(round(brake_needed - elapsed_busy))
+            sfile.write_text(
+                json.dumps(
+                    {"state": "full_speed", "busy_since": busy_since, "free_since": None, "updated_epoch": now_ts},
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            stay_full = ThrottleDecision(
+                state="full_speed",
+                recommended_workers=max(1, cfg.hardware.recommended_test_workers),
+                allow_gpu_librarian=True,
+                low_priority=False,
+                reasons=[
+                    f"Brief CPU/GPU spike detected — ignoring unless sustained for {remaining_b}s more (prevents false braking)."
+                ],
+            )
+            return stay_full, {
+                "transition": "spike_debouncing",
+                "gas_pedal_applied": False,
+                "waiting_brake_sec": remaining_b,
+                "waiting_recovery_sec": 0,
+            }
+
+        # Sustained >= 30s -> TRIP THE BRAKES!
         sfile.write_text(
-            json.dumps({"state": raw_decision.state, "free_since": None, "updated_epoch": now_ts}, indent=2) + "\n",
+            json.dumps(
+                {"state": raw_decision.state, "busy_since": None, "free_since": None, "updated_epoch": now_ts},
+                indent=2,
+            )
+            + "\n",
             encoding="utf-8",
         )
-        return raw_decision, {"transition": f"{prev_state}->{raw_decision.state}", "gas_pedal_applied": False, "waiting_recovery_sec": 0}
+        sustained_decision = ThrottleDecision(
+            state=raw_decision.state,
+            recommended_workers=raw_decision.recommended_workers,
+            allow_gpu_librarian=raw_decision.allow_gpu_librarian,
+            low_priority=raw_decision.low_priority,
+            reasons=[
+                f"Sustained high utilization ({int(elapsed_busy)}s >= {brake_needed}s) — braking: "
+                + "; ".join(raw_decision.reasons)
+            ],
+        )
+        return sustained_decision, {
+            "transition": f"{prev_state}->{raw_decision.state}",
+            "gas_pedal_applied": False,
+            "waiting_brake_sec": 0,
+            "waiting_recovery_sec": 0,
+        }
 
-    # Case 2: PC is free now, and was ALREADY at full_speed -> stay at full speed
+    # Case 2: PC is free now, and was ALREADY at full_speed -> clear any brief spike timer & stay full speed
     if prev_state == "full_speed":
         sfile.write_text(
-            json.dumps({"state": "full_speed", "free_since": None, "updated_epoch": now_ts}, indent=2) + "\n",
+            json.dumps(
+                {"state": "full_speed", "busy_since": None, "free_since": None, "updated_epoch": now_ts},
+                indent=2,
+            )
+            + "\n",
             encoding="utf-8",
         )
-        return raw_decision, {"transition": "steady_full_speed", "gas_pedal_applied": False, "waiting_recovery_sec": 0}
+        return raw_decision, {
+            "transition": "steady_full_speed",
+            "gas_pedal_applied": False,
+            "waiting_brake_sec": 0,
+            "waiting_recovery_sec": 0,
+        }
 
-    # Case 3: Recovering from `standstill` or `throttled` -> check hysteresis stability window
+    # Case 3: Recovering from `standstill` or `throttled` -> check recovery hysteresis window
     free_since = prev.get("free_since")
     if free_since is None:
         free_since = now_ts
@@ -456,7 +551,11 @@ def apply_recovery_hysteresis(
     if elapsed_free < stable_needed:
         remaining = int(round(stable_needed - elapsed_free))
         sfile.write_text(
-            json.dumps({"state": prev_state, "free_since": free_since, "updated_epoch": now_ts}, indent=2) + "\n",
+            json.dumps(
+                {"state": prev_state, "busy_since": None, "free_since": free_since, "updated_epoch": now_ts},
+                indent=2,
+            )
+            + "\n",
             encoding="utf-8",
         )
         held = ThrottleDecision(
@@ -468,14 +567,22 @@ def apply_recovery_hysteresis(
                 f"Resources clearing — confirming stability for {remaining}s before pushing gas pedal back to FULL SPEED (prevents loading-screen flap)."
             ],
         )
-        return held, {"transition": "recovery_confirming", "gas_pedal_applied": False, "waiting_recovery_sec": remaining}
+        return held, {
+            "transition": "recovery_confirming",
+            "gas_pedal_applied": False,
+            "waiting_brake_sec": 0,
+            "waiting_recovery_sec": remaining,
+        }
 
     # Stability window passed -> PUSH THE GAS PEDAL BACK TO FULL SPEED!
     sfile.write_text(
-        json.dumps({"state": "full_speed", "free_since": None, "updated_epoch": now_ts}, indent=2) + "\n",
+        json.dumps(
+            {"state": "full_speed", "busy_since": None, "free_since": None, "updated_epoch": now_ts},
+            indent=2,
+        )
+        + "\n",
         encoding="utf-8",
     )
-    # Reset agentic high-load cooldown so the next gaming session triggers cleanly
     _agentic_cooldown_file(resolved_home).unlink(missing_ok=True)
     gas_decision = ThrottleDecision(
         state="full_speed",
@@ -486,7 +593,12 @@ def apply_recovery_hysteresis(
             f"Resources free & stable ({int(elapsed_free)}s) — pushing gas pedal back to FULL SPEED (re-enabling all runners, full CPUs & GPU Librarian)."
         ],
     )
-    return gas_decision, {"transition": f"{prev_state}->full_speed", "gas_pedal_applied": True, "waiting_recovery_sec": 0}
+    return gas_decision, {
+        "transition": f"{prev_state}->full_speed",
+        "gas_pedal_applied": True,
+        "waiting_brake_sec": 0,
+        "waiting_recovery_sec": 0,
+    }
 
 
 def is_high_resource_trigger(
@@ -735,10 +847,12 @@ def run_hourly_resource_check(
         snap, cfg.resource_guard, base_workers=cfg.hardware.recommended_test_workers
     )
     issues = diagnose_system_issues(snap, cfg.resource_guard)
+    # Debounce brief CPU/GPU spikes (30s) & apply recovery hysteresis BEFORE invoking cheap AI
+    debounced_decision, recovery_meta = apply_recovery_hysteresis(snap, base_decision, cfg, home=resolved_home)
     decision, agentic_meta = trigger_agentic_autothrottle(
         cfg,
         snap,
-        base_decision,
+        debounced_decision,
         issues,
         force_ai=force_ai,
         skip_agent=skip_agent,
@@ -747,7 +861,6 @@ def run_hourly_resource_check(
         home=resolved_home,
         ai_caller=ai_caller,
     )
-    decision, recovery_meta = apply_recovery_hysteresis(snap, decision, cfg, home=resolved_home)
     sync_res = sync_runners_with_throttle(cfg, decision, dry_run=dry_run, runner_fn=runner_fn)
 
     reports_dir = resolved_home / "reports"
@@ -854,17 +967,18 @@ def run_runner_feedback_loop(
             snap, cfg.resource_guard, base_workers=cfg.hardware.recommended_test_workers
         )
         issues = diagnose_system_issues(snap, cfg.resource_guard)
+        # Debounce brief <30s spikes first so transient bursts never trip brakes or burn AI tokens
+        debounced_decision, recovery_meta = apply_recovery_hysteresis(snap, base_decision, cfg, home=resolved_home)
         decision, agentic_meta = trigger_agentic_autothrottle(
             cfg,
             snap,
-            base_decision,
+            debounced_decision,
             issues,
             skip_agent=not agentic,
             dry_run=dry_run,
             home=resolved_home,
             ai_caller=ai_caller,
         )
-        decision, recovery_meta = apply_recovery_hysteresis(snap, decision, cfg, home=resolved_home)
         res = sync_runners_with_throttle(cfg, decision, dry_run=dry_run, runner_fn=runner_fn)
         res["agentic"] = agentic_meta
         res["recovery"] = recovery_meta
