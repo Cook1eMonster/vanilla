@@ -18,6 +18,12 @@ DEFAULT_CORE_INSTRUCTION = (
     "Be very concise, be brutally honest, if you don't know an answer just say so."
 )
 
+DEFAULT_ENGINEERING_PRINCIPLES: list[str] = [
+    "Pragmatic DDD: Name modules after real domain concepts, keep routes/UI thin, keep one shared source of truth per business rule, and avoid pass-through layers.",
+    "Moderate FP: Write small pure functions for rules, calculations, and transformations (same input -> same output, no hidden state) so tests stay fast and certain — no type/monad ceremony.",
+    "One item, one fresh session: Carve assembly-lane jobs to land between 20% and 40% of the active model's verified context window.",
+]
+
 
 class AgentName(StrEnum):
     CLAUDE = "claude"
@@ -44,8 +50,8 @@ class BehaviorPreset(BaseModel):
     require_callers_before_edit: bool
     require_history_before_delete: bool
     canonical_specs_first: bool
-    context_target: tuple[float, float] = (0.40, 0.50)
-    context_flag: float = 0.55
+    context_target: tuple[float, float] = (0.20, 0.40)
+    context_flag: float = 0.45
     recommended_rules: list[str] = Field(default_factory=list)
 
 
@@ -60,12 +66,12 @@ PROJECT_BEHAVIOR_PRESETS: dict[ProjectType, BehaviorPreset] = {
         require_callers_before_edit=False,
         require_history_before_delete=False,
         canonical_specs_first=False,
-        context_target=(0.35, 0.45),
-        context_flag=0.55,
+        context_target=(0.20, 0.40),
+        context_flag=0.45,
         recommended_rules=[
             "Read files directly when the codebase is small; skip search indirection until the repo grows.",
             "Keep modules small and cohesive from day one; write tests alongside each feature.",
-            "Keep one item per fresh session so context stays crisp.",
+            "Keep one item per fresh session so context stays in the 20-40% sweet spot.",
         ],
     ),
     ProjectType.BROWNFIELD: BehaviorPreset(
@@ -78,8 +84,8 @@ PROJECT_BEHAVIOR_PRESETS: dict[ProjectType, BehaviorPreset] = {
         require_callers_before_edit=True,
         require_history_before_delete=True,
         canonical_specs_first=True,
-        context_target=(0.35, 0.45),
-        context_flag=0.50,
+        context_target=(0.20, 0.40),
+        context_flag=0.45,
         recommended_rules=[
             "Always locate with Librarian first, then check `related_files`, `find_callers`, and `search_history` before editing.",
             "Never remove an apparent safeguard without checking git history for why it exists.",
@@ -96,8 +102,8 @@ PROJECT_BEHAVIOR_PRESETS: dict[ProjectType, BehaviorPreset] = {
         require_callers_before_edit=True,
         require_history_before_delete=False,
         canonical_specs_first=False,
-        context_target=(0.40, 0.50),
-        context_flag=0.55,
+        context_target=(0.20, 0.40),
+        context_flag=0.45,
         recommended_rules=[
             "Follow the 3-step Zoom-In: Locate via Librarian -> Check hidden links -> Read full sections before editing.",
             "Check for file collisions before scheduling parallel lanes.",
@@ -114,8 +120,8 @@ PROJECT_BEHAVIOR_PRESETS: dict[ProjectType, BehaviorPreset] = {
         require_callers_before_edit=True,
         require_history_before_delete=True,
         canonical_specs_first=True,
-        context_target=(0.30, 0.45),
-        context_flag=0.50,
+        context_target=(0.20, 0.35),
+        context_flag=0.40,
         recommended_rules=[
             "Always run `find_callers` before changing any signature or return value.",
             "Always run `search_history` before removing or relaxing any check or safeguard.",
@@ -132,8 +138,8 @@ PROJECT_BEHAVIOR_PRESETS: dict[ProjectType, BehaviorPreset] = {
         require_callers_before_edit=True,
         require_history_before_delete=True,
         canonical_specs_first=True,
-        context_target=(0.30, 0.40),
-        context_flag=0.50,
+        context_target=(0.20, 0.35),
+        context_flag=0.40,
         recommended_rules=[
             "Keep diffs minimal and surgical; do not refactor unrelated code.",
             "Reproduce every bug with a failing test before writing a fix.",
@@ -228,6 +234,11 @@ class WeeklyRoutineConfig(BaseModel):
     minute: int = Field(default=0, ge=0, le=59)
     head_librarian_enabled: bool = True
     head_librarian_agent: AgentName | None = None
+    research_enabled: bool = True
+    research_check_vulnerabilities: bool = True
+    research_check_tech_stack: bool = True
+    research_check_context_windows: bool = True
+    research_extra_topics: list[str] = Field(default_factory=list)
     site_check_enabled: bool = True
     site_check_agent: AgentName | None = None
     gate_tolerance: float = 0.01
@@ -242,19 +253,43 @@ class ToolsConfig(BaseModel):
     mcp_host: str = "127.0.0.1"
     mcp_port: int = 8766
     core_instruction: str = DEFAULT_CORE_INSTRUCTION
+    enforce_moderate_fp_ddd: bool = True
+    engineering_principles: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_ENGINEERING_PRINCIPLES)
+    )
     extra_rules: list[str] = Field(default_factory=list)
 
 
 class MetricsConfig(BaseModel):
     enabled: bool = True
     context_window_tokens: int = 1_000_000
-    context_target_low: float = 0.40
-    context_target_high: float = 0.50
-    context_flag: float = 0.55
+    context_target_low: float = 0.20
+    context_target_high: float = 0.40
+    context_flag: float = 0.45
+    model_context_windows: dict[str, int] = Field(
+        default_factory=lambda: {
+            "claude": 1_000_000,
+            "gemini": 1_000_000,
+        }
+    )
+    model_context_checked_at: str = ""
     disk_warn_free_gb: float = 50.0
     min_free_ram_gb: float = 4.0
     claude_sessions_dir: str = "~/.claude/projects"
     gemini_sessions_dir: str = "~/.gemini/tmp"
+
+    def context_budget_tokens(self, model_key: str | None = None) -> tuple[int, int, int]:
+        """Return (window_tokens, target_low_tokens, target_high_tokens) for a model."""
+        window = (
+            self.model_context_windows.get(model_key, self.context_window_tokens)
+            if model_key
+            else self.context_window_tokens
+        )
+        return (
+            window,
+            int(round(window * self.context_target_low)),
+            int(round(window * self.context_target_high)),
+        )
 
 
 class ResearcherConfig(BaseModel):

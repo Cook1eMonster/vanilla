@@ -12,7 +12,7 @@ This session is **strictly read-only**:
 
 ## Inputs
 
-Trust `site-facts.md` (gathered deterministically by `vanilla routine site-check`) for workstation vitals, lane status, light metrics, model/effort retry tables, and Workflow Observer proposals. Use `calculate` for any arithmetic.
+Trust `site-facts.md` (gathered deterministically by `vanilla routine site-check`) and `weekly-research.md` (gathered by Step 2: Dependabot-style vulnerabilities, tech-stack updates, and verified AI model context windows with **20%–40% target token budgets**) for workstation vitals, lane status, light metrics, model/effort retry tables, and Workflow Observer proposals. Use `calculate` for any arithmetic. Check upcoming plans against **moderate FP & pragmatic DDD** principles.
 
 ## Deliverable (`executive-brief.md`)
 

@@ -19,6 +19,7 @@ def test_cli_end_to_end_flow(tmp_path: Path, monkeypatch) -> None:
 
     monkeypatch.setenv("VANILLA_HOME", str(home))
     monkeypatch.setenv("VANILLA_SKIP_GH", "1")
+    monkeypatch.setenv("VANILLA_SKIP_AUDIT", "1")
 
     # 1. Onboard non-interactively through all 9 LangGraph steps
     r_onboard = runner.invoke(app, ["onboard", "--yes", "--project", str(proj), "--no-ai"])
@@ -46,8 +47,8 @@ def test_cli_end_to_end_flow(tmp_path: Path, monkeypatch) -> None:
     r_clock = runner.invoke(app, ["tools", "clock", "--tz", "UTC"])
     assert r_clock.exit_code == 0 and "UTC" in r_clock.output
 
-    # 5. Weekly routines dry run & schedule
-    assert runner.invoke(app, ["routine", "weekly", "--skip-agent"]).exit_code == 0
+    # 5. Weekly 3-step routine dry run (offline) & schedule
+    assert runner.invoke(app, ["routine", "weekly", "--skip-agent", "--skip-network"]).exit_code == 0
     assert runner.invoke(app, ["routine", "schedule"]).exit_code == 0
 
     # 6. Improvement request & list & observe

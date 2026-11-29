@@ -20,6 +20,7 @@ from vanilla.config import AgentName, VanillaConfig, vanilla_home
 from vanilla.lanes import lane_status
 from vanilla.metrics import metrics_db_path, summarize_metrics
 from vanilla.observer import observe_workflow
+from vanilla.researcher import ResearchDomain, SearchProvider, run_research
 from vanilla.tools.clock import clock_now
 from vanilla.tools.librarian import BuiltinLibrarian
 
@@ -146,11 +147,22 @@ def gather_site_facts(cfg: VanillaConfig, *, home: Path | None = None) -> str:
 
     lines += [
         "",
-        "## 3. Light Metrics (Last 7 Days)",
+        "## 3. Light Metrics & Model Context Budgets (Last 7 Days)",
         f"- Lane runs: {summary['total_runs']} | Rate-limited: {summary['rate_limited_runs']} | Compacted: {summary['compacted_sessions']}",
-        f"- Context fill: median {summary['median_context_pct']}%, max {summary['max_context_pct']}% (flag: {cfg.metrics.context_flag*100:.0f}%)",
+        f"- Context fill: median {summary['median_context_pct']}%, max {summary['max_context_pct']}% "
+        f"(target: {cfg.metrics.context_target_low*100:.0f}-{cfg.metrics.context_target_high*100:.0f}%, flag: {cfg.metrics.context_flag*100:.0f}%)",
         f"- MCP tool calls: {summary['total_tool_calls']} | Repeated searches: {summary['repeated_searches']}",
+        "",
+        "### Model Context Window Budgets (for Coordinator lane job sizing)",
+        "| Model | Context Window | 20–40% Target Band | Flag Threshold |",
+        "|---|---|---|---|",
     ]
+    for model_key in sorted(cfg.metrics.model_context_windows):
+        win, lo_tok, hi_tok = cfg.metrics.context_budget_tokens(model_key)
+        flag_tok = int(round(win * cfg.metrics.context_flag))
+        lines.append(
+            f"| {model_key} | {win:,} | {lo_tok:,} – {hi_tok:,} | {flag_tok:,} |"
+        )
     if summary["models"]:
         lines += [
             "",
@@ -235,6 +247,254 @@ def run_head_librarian(
     return dated_copy
 
 
+def _extract_github_slug(remote: str) -> str:
+    m = re.search(r"github\.com[:/]([^/]+/[^/.]+)", remote or "")
+    return m.group(1) if m else ""
+
+
+def scan_project_vulnerabilities(cfg: VanillaConfig) -> list[str]:
+    """Dependabot-style read-only vulnerability check (GitHub Dependabot alerts + local audit tools)."""
+    findings: list[str] = []
+    if not cfg.project:
+        return ["- No project configured."]
+
+    slug = _extract_github_slug(cfg.project.remote)
+    if slug and os.environ.get("VANILLA_SKIP_GH") != "1":
+        try:
+            proc = subprocess.run(
+                [
+                    "gh",
+                    "api",
+                    f"repos/{slug}/dependabot/alerts?state=open&per_page=15",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                import json
+
+                alerts = json.loads(proc.stdout)
+                if isinstance(alerts, list) and alerts:
+                    for al in alerts[:10]:
+                        adv = al.get("security_advisory") or {}
+                        dep = (al.get("dependency") or {}).get("package") or {}
+                        sev = (adv.get("severity") or "unknown").upper()
+                        pkg = dep.get("name") or "?"
+                        cve = adv.get("cve_id") or adv.get("ghsa_id") or ""
+                        summary = (adv.get("summary") or "")[:100]
+                        findings.append(f"- **[{sev}]** `{pkg}` ({cve}): {summary}")
+                elif isinstance(alerts, list):
+                    findings.append("- GitHub Dependabot: 0 open vulnerability alerts.")
+        except Exception:
+            pass
+
+    proj_path = Path(cfg.project.path)
+    if proj_path.is_dir() and os.environ.get("VANILLA_SKIP_AUDIT") != "1":
+        if (proj_path / "package-lock.json").exists() and shutil.which("npm"):
+            try:
+                proc = subprocess.run(
+                    ["npm", "audit", "--json"],
+                    cwd=str(proj_path),
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                if proc.stdout.strip():
+                    import json
+
+                    data = json.loads(proc.stdout)
+                    vulns = (data.get("metadata") or {}).get("vulnerabilities") or {}
+                    if vulns:
+                        findings.append(
+                            f"- npm audit: critical={vulns.get('critical', 0)}, high={vulns.get('high', 0)}, "
+                            f"moderate={vulns.get('moderate', 0)}, low={vulns.get('low', 0)}"
+                        )
+            except Exception:
+                pass
+        if (proj_path / "pyproject.toml").exists() and shutil.which("pip-audit"):
+            try:
+                proc = subprocess.run(
+                    ["pip-audit", "--format", "json"],
+                    cwd=str(proj_path),
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                if proc.stdout.strip():
+                    import json
+
+                    data = json.loads(proc.stdout)
+                    deps = data.get("dependencies") if isinstance(data, dict) else data
+                    vuln_count = sum(len(d.get("vulns") or []) for d in (deps or []) if isinstance(d, dict))
+                    findings.append(f"- pip-audit: {vuln_count} known Python vulnerability finding(s).")
+            except Exception:
+                pass
+
+    return findings or ["- No local/GitHub audit tool findings (verify via Researcher CVE scan below)."]
+
+
+def run_weekly_research(
+    cfg: VanillaConfig,
+    *,
+    skip_network: bool = False,
+    providers: dict[str, SearchProvider] | None = None,
+    home: Path | None = None,
+) -> Path:
+    """Weekly Researcher pass (runs after Head Librarian, before Coordinator Site Check).
+
+    Covers:
+      1. Newly discovered software vulnerabilities (Dependabot-style + CVE research)
+      2. Relevant updates to the project's tech stack
+      3. Current AI model context windows + exact 20%-40% target token budgets for lane sizing
+      4. Up to 3 optional custom watch topics
+    """
+    resolved_home = home or vanilla_home()
+    date_str = datetime.now(UTC).strftime("%Y-%m-%d")
+    rep_dir = reports_dir(resolved_home) / date_str
+    rep_dir.mkdir(parents=True, exist_ok=True)
+    r_cfg = cfg.weekly_routine
+    stack = list(cfg.project.stack) if cfg.project else []
+    stack_label = ", ".join(stack) if stack else "general software"
+
+    lines = [
+        f"# Weekly Research Brief — {date_str}",
+        "",
+        f"Project: `{cfg.project.name if cfg.project else 'unconfigured'}` | Tech stack: `{stack_label}`",
+        "",
+    ]
+
+    # 1. Vulnerabilities (Dependabot-style)
+    if r_cfg.research_check_vulnerabilities:
+        lines.append("## 1. Software Vulnerabilities (Dependabot-style)")
+        lines.extend(scan_project_vulnerabilities(cfg))
+        if not skip_network:
+            cve_topic = f"newly discovered CVE security vulnerabilities {' '.join(stack[:4]) or 'python typescript'}"
+            cve_res = run_research(
+                cve_topic,
+                cfg=cfg,
+                domain=ResearchDomain.SOFTWARE,
+                goal_context="Dependabot-style weekly security triage",
+                max_rounds=2,
+                max_results=5,
+                providers=providers,
+                home=resolved_home,
+            )
+            kept = cve_res.get("kept_hits") or []
+            if kept:
+                lines.append("")
+                lines.append("Recent vulnerability advisories:")
+                for h in kept[:4]:
+                    lines.append(f"- **[{h['source']}] [{h['title']}]({h['url']})** — {h['snippet'][:160]}")
+        else:
+            lines.append("- Network CVE search skipped (`--skip-network`).")
+        lines.append("")
+
+    # 2. Tech-stack updates
+    if r_cfg.research_check_tech_stack:
+        lines.append("## 2. Tech-Stack Updates")
+        if skip_network:
+            lines.append(f"- Skipped network lookup (`--skip-network`). Tracked stack: `{stack_label}`.")
+        else:
+            upd_topic = f"latest release breaking changes {' '.join(stack[:4]) or 'python node'}"
+            upd_res = run_research(
+                upd_topic,
+                cfg=cfg,
+                domain=ResearchDomain.SOFTWARE,
+                goal_context="Keep project dependencies current without surprises",
+                max_rounds=2,
+                max_results=5,
+                providers=providers,
+                home=resolved_home,
+            )
+            kept = upd_res.get("kept_hits") or []
+            for h in kept[:4]:
+                lines.append(f"- **[{h['source']}] [{h['title']}]({h['url']})** — {h['snippet'][:160]}")
+            if not kept:
+                lines.append("- No notable stack updates retrieved.")
+        lines.append("")
+
+    # 3. AI model context windows (critical for Coordinator 20%-40% lane job sizing!)
+    if r_cfg.research_check_context_windows:
+        lo_pct = int(round(cfg.metrics.context_target_low * 100))
+        hi_pct = int(round(cfg.metrics.context_target_high * 100))
+        flag_pct = int(round(cfg.metrics.context_flag * 100))
+        lines += [
+            f"## 3. AI Model Context Windows & {lo_pct}%–{hi_pct}% Lane Sizing Budgets",
+            "",
+            "| Model / CLI | Configured Window | Target Job Budget (20–40%) | Flag At |",
+            "|---|---|---|---|",
+        ]
+        # Include configured models + any explicit lane models
+        models_to_check = dict(cfg.metrics.model_context_windows)
+        for agent in cfg.user.enabled_agents:
+            models_to_check.setdefault(agent.value, cfg.metrics.context_window_tokens)
+        for lane in cfg.lanes:
+            if lane.default_model:
+                models_to_check.setdefault(lane.default_model, cfg.metrics.context_window_tokens)
+
+        for mkey, win in sorted(models_to_check.items()):
+            lo_tok = int(round(win * cfg.metrics.context_target_low))
+            hi_tok = int(round(win * cfg.metrics.context_target_high))
+            flag_tok = int(round(win * cfg.metrics.context_flag))
+            lines.append(
+                f"| `{mkey}` | {win:,} tokens | {lo_tok:,} – {hi_tok:,} tokens | {flag_tok:,} ({flag_pct}%) |"
+            )
+
+        if not skip_network:
+            ctx_agents = " ".join(a.value for a in cfg.user.enabled_agents) or "claude gemini"
+            ctx_res = run_research(
+                f"{ctx_agents} official API model context window token limit latest",
+                cfg=cfg,
+                domain=ResearchDomain.SOFTWARE,
+                goal_context=f"Verify exact context windows so Coordinator targets {lo_pct}-{hi_pct}% load per lane job",
+                max_rounds=2,
+                max_results=5,
+                providers=providers,
+                home=resolved_home,
+            )
+            kept = ctx_res.get("kept_hits") or []
+            if kept:
+                lines.append("")
+                lines.append("Latest official context-window references to verify against configured limits:")
+                for h in kept[:4]:
+                    lines.append(f"- **[{h['source']}] [{h['title']}]({h['url']})** — {h['snippet'][:160]}")
+        else:
+            lines.append("")
+            lines.append("- Network context-window verification skipped (`--skip-network`).")
+        lines.append("")
+
+    # 4. Optional custom watch topics (bounded to 3 per weekly run)
+    if r_cfg.research_extra_topics:
+        lines.append("## 4. Additional Watch Topics")
+        for extra in r_cfg.research_extra_topics[:3]:
+            lines.append(f"### {extra}")
+            if skip_network:
+                lines.append("- Skipped (`--skip-network`).")
+            else:
+                ex_res = run_research(
+                    extra,
+                    cfg=cfg,
+                    domain=ResearchDomain.AUTO,
+                    max_rounds=2,
+                    max_results=4,
+                    providers=providers,
+                    home=resolved_home,
+                )
+                kept = ex_res.get("kept_hits") or []
+                for h in kept[:3]:
+                    lines.append(f"- **[{h['source']}] [{h['title']}]({h['url']})** — {h['snippet'][:160]}")
+                if not kept:
+                    lines.append("- No verifiable hits retrieved.")
+        lines.append("")
+
+    out_file = rep_dir / "weekly-research.md"
+    out_file.write_text("\n".join(lines), encoding="utf-8")
+    dated_copy = reports_dir(resolved_home) / f"weekly-research-brief-{date_str}.md"
+    shutil.copyfile(out_file, dated_copy)
+    return dated_copy
+
+
 def run_site_check(
     cfg: VanillaConfig,
     *,
@@ -256,11 +516,18 @@ def run_site_check(
     if not skip_agent:
         agent_name = agent_override or cfg.weekly_routine.site_check_agent or cfg.user.primary_agent
         backend = get_backend(agent_name)
+        research_note = (
+            f" Also read `{rep_dir / 'weekly-research.md'}` (vulnerabilities, tech-stack updates, and verified 20%-40% model context budgets)."
+            if (rep_dir / "weekly-research.md").exists()
+            else ""
+        )
         prompt = (
             f"{cfg.tools.core_instruction}\n"
-            f"You are the read-only Director of Operations. Read `{facts_file}`.\n"
+            f"You are the read-only Director of Operations. Read `{facts_file}`.{research_note}\n"
+            "Check next week's plans against moderate FP & pragmatic DDD principles and carve lane jobs "
+            f"to stay within {int(cfg.metrics.context_target_low*100)}%-{int(cfg.metrics.context_target_high*100)}% of each model's context window.\n"
             "Write a 1-page Executive Brief to `executive-brief.md` with three sections ONLY:\n"
-            "  1. Job-Site Vitals\n"
+            "  1. Job-Site Vitals (including security alerts & verified model context windows)\n"
             "  2. Proposed Next-Week Plan\n"
             "  3. Executive Decisions (3 to 5 yes/no or A/B choices with your recommendation)\n"
             "Do not edit any project files or run destructive commands."

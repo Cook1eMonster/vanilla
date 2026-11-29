@@ -14,7 +14,8 @@ Vanilla wraps your terminal AI coding agents (`claude`, `gemini`, or both) with 
 - **Built-in Honesty & Conciseness Posture** — every generated `CLAUDE.md` and `GEMINI.md` enforces:
   > *"Be very concise, be brutally honest, if you don't know an answer just say so."*
 - **Dynamic Build Lanes** — add, remove, list, run, and watch parallel build lanes (`STOP-CHAIN`, `CHAIN-STOP:`, `HOLD`, retry & rate-limit backoff) across Linux, macOS, WSL, and Windows.
-- **Weekly Routines** — automated **Head Librarian** (written-knowledge housekeeping, never edits app code) and read-only **Coordinator Site Check** (1-page Executive Brief + next week's plan).
+- **Moderate FP & Pragmatic DDD Principles** — enforces domain-named modules, thin routes, one shared rule checker, and small pure functions for calculations/rules without heavy ceremony.
+- **3-Step Weekly Routine (plain Python cron — no extra orchestration overhead)** — (1) **Head Librarian** (written-knowledge housekeeping, never edits app code) → (2) **Weekly Researcher** (Dependabot-style vulnerability scan, tech-stack updates, **AI model context-window check with 20%–40% lane sizing budgets**, and optional custom topics) → (3) **Read-Only Coordinator Site Check** (1-page Executive Brief + next week's assembly-lane plan).
 - **Light Metrics, Workflow Observer & Improvement Requests** — collects lightweight metrics over time, surfaces evidence-backed improvement proposals, and tracks your own improvement requests.
 
 ---
@@ -85,10 +86,11 @@ vanilla lanes watch [--once]
 vanilla coordinator start [--agent claude|gemini] [--remote-control]
 vanilla coordinator save-state .coordinator-state/coordinator-state.md
 
-# Weekly routines & OS scheduling
+# Weekly 3-step routine & OS scheduling
 vanilla routine head-librarian [--skip-agent]
+vanilla routine research [--skip-network]
 vanilla routine site-check [--skip-agent]
-vanilla routine weekly [--skip-agent]
+vanilla routine weekly [--skip-agent] [--skip-network]
 vanilla routine schedule
 
 # MCP server & direct tools
@@ -132,11 +134,11 @@ After onboarding, Vanilla generates ready-to-use snippets under `~/.vanilla/gene
 
 | Project Type | Librarian Zoom-In | Caller / History Checks | Context Target (Flag) | Posture |
 |---|---|---|---|---|
-| `greenfield` | Off (read directly) | Optional | 35–45% (55%) | Fast iteration on small repos |
-| `brownfield` | On | Both required | 35–45% (50%) | Map hidden coupling before editing |
-| `growth` | On | Callers required | 40–50% (55%) | Denoising search + lane collision checks |
-| `mature` | On (tight excerpts) | Both required | 30–45% (50%) | Regression prevention & strict guardrails |
-| `maintenance` | On (tight excerpts) | Both required | 30–40% (50%) | Minimal surgical diffs, failing test first |
+| `greenfield` | Off (read directly) | Optional | 20–40% (45%) | Fast iteration on small repos |
+| `brownfield` | On | Both required | 20–40% (45%) | Map hidden coupling before editing |
+| `growth` | On | Callers required | 20–40% (45%) | Denoising search + lane collision checks |
+| `mature` | On (tight excerpts) | Both required | 20–35% (40%) | Regression prevention & strict guardrails |
+| `maintenance` | On (tight excerpts) | Both required | 20–35% (40%) | Minimal surgical diffs, failing test first |
 
 ---
 

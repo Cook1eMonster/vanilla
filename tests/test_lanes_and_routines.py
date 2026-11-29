@@ -14,7 +14,9 @@ from vanilla.routines import (
     render_schedule_instructions,
     run_head_librarian,
     run_site_check,
+    run_weekly_research,
 )
+from vanilla.templates import render_agent_instructions
 
 
 def test_parse_queue_variants(tmp_path: Path) -> None:
@@ -99,10 +101,31 @@ def test_weekly_routines_dry_run_and_scheduler(tmp_path: Path) -> None:
         project=ProjectConfig(name="demo", path=str(repo), project_type=ProjectType.BROWNFIELD),
     )
     hl_path = run_head_librarian(cfg, skip_agent=True, home=home)
+    wr_path = run_weekly_research(cfg, skip_network=True, home=home)
     sc_path = run_site_check(cfg, skip_agent=True, home=home)
     assert hl_path.exists()
+    assert wr_path.exists()
     assert sc_path.exists()
+
+    wr_text = wr_path.read_text(encoding="utf-8")
+    assert "Software Vulnerabilities" in wr_text
+    assert "Tech-Stack Updates" in wr_text
+    assert "20%–40% Lane Sizing Budgets" in wr_text
+    assert "200,000 – 400,000 tokens" in wr_text
+
     assert "Workstation Vitals" in sc_path.read_text(encoding="utf-8")
+
+    # Verify moderate FP & pragmatic DDD principles appear in generated instructions
+    claude_inst = render_agent_instructions(cfg, AgentName.CLAUDE)
+    gemini_inst = render_agent_instructions(cfg, AgentName.GEMINI)
+    for text in (claude_inst, gemini_inst):
+        assert "Pragmatic DDD" in text
+        assert "Moderate FP" in text
+        assert "20% and 40%" in text
+
+    # Verify per-model 20%-40% token budget calculation
+    win, lo_tok, hi_tok = cfg.metrics.context_budget_tokens("claude")
+    assert (win, lo_tok, hi_tok) == (1_000_000, 200_000, 400_000)
 
     sched = render_schedule_instructions(cfg)
     assert "vanilla routine weekly" in sched["cron"]

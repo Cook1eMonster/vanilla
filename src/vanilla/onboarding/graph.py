@@ -551,12 +551,25 @@ def build_onboarding_graph(
             hour_str = prompter.ask_text("Start hour (0-23, local time)", default="7", step=step)
             hour = int(hour_str) if hour_str.isdigit() and 0 <= int(hour_str) <= 23 else 7
             hl_on = prompter.ask_confirm(
-                "Run Head Librarian housekeeping (maps, broken links, health X-ray, no code edits)?",
+                "Run Step 1 — Head Librarian housekeeping (maps, broken links, health X-ray, no code edits)?",
                 default=True,
                 step=step,
             )
+            res_on = prompter.ask_confirm(
+                "Run Step 2 — Weekly Researcher (vulnerabilities/Dependabot, tech-stack updates, & AI model context-window check for 20-40% lane sizing)?",
+                default=True,
+                step=step,
+            )
+            extra_topics: list[str] = []
+            if res_on:
+                raw_topics = prompter.ask_text(
+                    "Any extra weekly research topics to watch (comma-separated, optional)",
+                    default="",
+                    step=step,
+                )
+                extra_topics = [t.strip() for t in raw_topics.split(",") if t.strip()]
             sc_on = prompter.ask_confirm(
-                "Run read-only Coordinator Site Check (1-page Executive Brief + next week's plan)?",
+                "Run Step 3 — Read-only Coordinator Site Check (1-page Executive Brief + next week's plan)?",
                 default=True,
                 step=step,
             )
@@ -567,6 +580,8 @@ def build_onboarding_graph(
                 minute=0,
                 head_librarian_enabled=hl_on,
                 head_librarian_agent=user.primary_agent,
+                research_enabled=res_on,
+                research_extra_topics=extra_topics,
                 site_check_enabled=sc_on,
                 site_check_agent=user.primary_agent,
             )
@@ -612,6 +627,11 @@ def build_onboarding_graph(
         if lib_mode == "external":
             ext_url = prompter.ask_text("External librarian-mcp HTTP URL", default=ext_url, step=step)
 
+        fp_ddd_on = prompter.ask_confirm(
+            "Enforce moderate FP & pragmatic DDD principles (domain-named modules, small pure functions, no ceremony)?",
+            default=True,
+            step=step,
+        )
         core_inst = prompter.ask_text(
             "Core behavioral instruction for the model",
             default=DEFAULT_CORE_INSTRUCTION,
@@ -622,7 +642,7 @@ def build_onboarding_graph(
         )
         extra_rules = [r.strip() for r in extra_raw.split(";") if r.strip()]
         metrics_on = prompter.ask_confirm(
-            "Gather light workflow metrics (durations, retries, context fill, tool calls) to propose improvements?",
+            "Gather light workflow metrics (durations, retries, 20-40% context fill, tool calls) to propose improvements?",
             default=True,
             step=step,
         )
@@ -633,6 +653,7 @@ def build_onboarding_graph(
             librarian_mode=lib_mode,  # type: ignore[arg-type]
             external_librarian_url=ext_url,
             core_instruction=core_inst,
+            enforce_moderate_fp_ddd=fp_ddd_on,
             extra_rules=extra_rules,
         )
         researcher_cfg = ResearcherConfig(enabled=research_on, profession=research_prof)

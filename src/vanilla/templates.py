@@ -65,6 +65,11 @@ def render_agent_instructions(cfg: VanillaConfig, agent: AgentName) -> str:
     for rule in preset.recommended_rules:
         lines.append(f"- {rule}")
 
+    if cfg.tools.enforce_moderate_fp_ddd and cfg.tools.engineering_principles:
+        lines += ["", "## Engineering Principles (Moderate FP & Pragmatic DDD)"]
+        for principle in cfg.tools.engineering_principles:
+            lines.append(f"- {principle}")
+
     if cfg.tools.extra_rules:
         lines += ["", "## Custom User Rules"]
         for rule in cfg.tools.extra_rules:

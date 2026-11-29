@@ -151,21 +151,37 @@ def observe_workflow(
     summary = summarize_metrics(days=days, db_path=m_db)
     findings: list[dict[str, str]] = []
 
+    lo_pct = round(cfg.metrics.context_target_low * 100.0, 1)
+    hi_pct = round(cfg.metrics.context_target_high * 100.0, 1)
     flag_pct = round(cfg.metrics.context_flag * 100.0, 1)
 
-    # 1. Context window pressure / compaction
+    # 1. Context window pressure / compaction (target band: 20%-40%, flag at 45%)
     if summary["compacted_sessions"] > 0 or summary["max_context_pct"] >= flag_pct:
         findings.append(
             {
                 "fingerprint": "obs:context-pressure",
                 "category": "sizing",
-                "title": "Split oversized lane items to avoid context pressure",
+                "title": "Split oversized lane items to stay within the 20%–40% context window target",
                 "description": (
                     f"Max context fill reached {summary['max_context_pct']}% (flag is {flag_pct}%) "
                     f"with {summary['compacted_sessions']} compacted session(s) in the last {days} days."
                 ),
                 "evidence": f"max_context_pct={summary['max_context_pct']}, compacted={summary['compacted_sessions']}",
-                "recommendation": "Cut multi-module queue items into smaller single-session units targeting 40-50% context.",
+                "recommendation": f"Carve queue items smaller so fresh lane sessions finish within {lo_pct:.0f}%-{hi_pct:.0f}% of the active model's verified context window.",
+            }
+        )
+    elif summary["total_runs"] >= 5 and 0 < summary["median_context_pct"] < lo_pct:
+        findings.append(
+            {
+                "fingerprint": "obs:context-underfilled",
+                "category": "sizing",
+                "title": "Lane sessions sit below the 20%–40% target band (room for slightly larger cohesive items)",
+                "description": (
+                    f"Median context fill was {summary['median_context_pct']}% across {summary['total_runs']} runs "
+                    f"(below the {lo_pct:.0f}%–{hi_pct:.0f}% target)."
+                ),
+                "evidence": f"median_context_pct={summary['median_context_pct']}, total_runs={summary['total_runs']}",
+                "recommendation": "Coordinator may combine closely related subtasks into one item to reduce session/PR overhead (never batch unrelated fixes).",
             }
         )
 

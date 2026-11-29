@@ -40,7 +40,12 @@ from vanilla.onboarding.graph import (
     run_onboarding,
 )
 from vanilla.researcher import ResearchDomain, build_research_strategy, run_research
-from vanilla.routines import render_schedule_instructions, run_head_librarian, run_site_check
+from vanilla.routines import (
+    render_schedule_instructions,
+    run_head_librarian,
+    run_site_check,
+    run_weekly_research,
+)
 from vanilla.templates import apply_generated_files, render_queue_template
 from vanilla.tools.calculator import calculate
 from vanilla.tools.clock import clock_diff, clock_now
@@ -533,12 +538,24 @@ def cmd_routine_hl(
     console.print(f"[green]Head Librarian brief written:[/green] {out}")
 
 
+@routine_app.command("research")
+def cmd_routine_research(
+    skip_network: bool = typer.Option(
+        False, "--skip-network", help="Skip external web searches (still prints local audits & 20-40% model budgets)."
+    ),
+) -> None:
+    """Run Step 2 of the weekly routine: CVE scan, tech-stack updates, and AI model context-window check."""
+    cfg = load_config()
+    out = run_weekly_research(cfg, skip_network=skip_network)
+    console.print(f"[green]Weekly research brief written:[/green] {out}")
+
+
 @routine_app.command("site-check")
 def cmd_routine_sc(
     skip_agent: bool = typer.Option(False, "--skip-agent", help="Deterministic site facts only."),
     agent: AgentName | None = typer.Option(None, "--agent", help="Override agent (claude or gemini)."),
 ) -> None:
-    """Run the strictly read-only Coordinator Site Check."""
+    """Run Step 3 of the weekly routine: strictly read-only Coordinator Site Check."""
     cfg = load_config()
     out = run_site_check(cfg, skip_agent=skip_agent, agent_override=agent)
     console.print(f"[green]Executive brief written:[/green] {out}")
@@ -547,16 +564,20 @@ def cmd_routine_sc(
 @routine_app.command("weekly")
 def cmd_routine_weekly(
     skip_agent: bool = typer.Option(False, "--skip-agent"),
+    skip_network: bool = typer.Option(False, "--skip-network"),
     agent: AgentName | None = typer.Option(None, "--agent"),
 ) -> None:
-    """Run the full weekly chain: Head Librarian followed by read-only Site Check."""
+    """Run the full 3-step weekly chain: Head Librarian -> Weekly Researcher -> Coordinator Site Check."""
     cfg = load_config()
     if cfg.weekly_routine.head_librarian_enabled:
         hl = run_head_librarian(cfg, skip_agent=skip_agent, agent_override=agent)
         console.print(f"[green]Step 1 (Head Librarian):[/green] {hl}")
+    if cfg.weekly_routine.research_enabled:
+        wr = run_weekly_research(cfg, skip_network=skip_network)
+        console.print(f"[green]Step 2 (Weekly Researcher):[/green] {wr}")
     if cfg.weekly_routine.site_check_enabled:
         sc = run_site_check(cfg, skip_agent=skip_agent, agent_override=agent)
-        console.print(f"[green]Step 2 (Site Check):[/green] {sc}")
+        console.print(f"[green]Step 3 (Coordinator Site Check):[/green] {sc}")
 
 
 @routine_app.command("schedule")
