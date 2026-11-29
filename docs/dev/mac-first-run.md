@@ -39,8 +39,13 @@ Done means: a person can double-click the Desktop shortcut, the Librarian starts
 6. **First index.** Open Vanilla again so the first index starts, or run it directly:
    `uv run --project ~/.vanilla/managed-librarian/librarian-mcp librarian --config ~/.vanilla/managed-librarian/repos.yaml refresh`
    The first run downloads the two models from Hugging Face (several GB) and loads them on the Apple GPU.
-7. **A real search.** `uv run vanilla tools librarian` should report the GPU Librarian. Then run a search through the server and judge whether the top results are right:
-   `uv run --project ~/.vanilla/managed-librarian/librarian-mcp librarian --config ~/.vanilla/managed-librarian/repos.yaml search search_code "<a question about the project>" --repo <collection name>`
+7. **A real search.** `uv run vanilla tools librarian` should report the GPU Librarian. Then ask the running server directly, the same way Vanilla's bridge does, and judge whether the top results are right. The collection name is the key under `repos:` in `~/.vanilla/managed-librarian/repos.yaml`.
+   ```bash
+   curl -s http://127.0.0.1:8765/mcp \
+     -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+     -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_code","arguments":{"query":"<a question about the project>","repo":"<collection name>"}}}'
+   ```
+   Do not use `librarian ... search` for this: it loads its own second copy of the models instead of using the server's, which on 16 GB is exactly the memory pressure you are trying to measure.
 8. **Fallback.** Stop the server (`lsof -ti :8765 | xargs kill`), run `uv run vanilla tools librarian` again, and confirm it reports keyword search with the reason. Then open Vanilla once more and confirm the server comes back.
 9. **Update.** `uv run vanilla update --check` against real GitHub.
 
@@ -59,7 +64,7 @@ Check these first when something misbehaves.
 
 ## Measure and write down
 
-Add a dated "Results" section at the bottom of this file with: macOS and Python versions, how long `uv sync` took for the Librarian, the size of the model download, memory the Librarian holds once loaded (`librarian ... status`, and Activity Monitor), time for the first index, search latency, and whether results looked right. If you have time, run the Librarian's `scripts/benchmark.py` and compare with its `docs/benchmark.md`.
+Add a dated "Results" section at the bottom of this file with: macOS and Python versions, how long `uv sync` took for the Librarian, the size of the model download, memory the Librarian holds once loaded (the `engine` block of `curl -s http://127.0.0.1:8765/health` after a search, and Activity Monitor), time for the first index, search latency, and whether results looked right. If you have time, run the Librarian's `scripts/benchmark.py` and compare with its `docs/benchmark.md`.
 
 ## Rules
 
