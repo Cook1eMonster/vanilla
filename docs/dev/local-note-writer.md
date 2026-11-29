@@ -4,8 +4,8 @@ Normally the Studio agent (Claude or Gemini) writes the hand-off note that goes 
 With this switched on, a language model running on **this computer** drafts the note from the saved
 Studio chat instead. The person reads the draft and says yes before anything reaches the Coordinator.
 
-It is **off by default** and meant for a computer with its own graphics card and spare memory.
-Do not switch it on for a laptop that already shares its memory with the GPU Librarian.
+It is **off by default**. It suits a computer with its own graphics card best; on a laptop with
+16 GB of shared memory it works with a small model (see "Which model").
 
 ## What it saves, honestly
 
@@ -30,18 +30,26 @@ To switch it off, set `model: ""` or delete the block.
 
 ## Which model
 
-Pick a general model, not a coding one: the job is summarising a conversation. Prefer one without a
-"thinking" mode, which is untested here.
+The note is a list of build steps, so the model should know software, and it should fit beside
+everything else the computer is running. Prefer one without a "thinking" mode, which is untested
+here.
 
-| Computer | Model | Download | Note |
+| Model | Download | Where it fits | Note |
 |---|---|---|---|
-| Graphics card with 12 GB | `gemma3:12b` | 8.2 GB | First choice |
-| Same card, if notes are slow or often fall back | `gemma3:4b` | 3.4 GB | Fits easily; weaker, so check drafts more carefully |
-| Mac with 16 GB shared memory | leave it off | | See below |
+| `qwen2.5-coder:7b` | 4.7 GB | 16 GB Mac, 12 GB graphics card | First choice: one model for both computers |
+| `gemma3:12b` | 8.2 GB | 12 GB graphics card only | Larger general model; tight on the card beside the Librarian |
+| `gemma3:4b` | 3.4 GB | Either | Smallest; weaker, so check drafts more carefully |
 
-Download sizes are from Ollama's library pages (checked 2026-11-29). Ollama does not publish how
-much graphics memory a model needs, so "fits" is an estimate: the download size plus room for the
-chat. The GPU Librarian's models use the same card, and Ollama cannot move them out of the way.
+Download sizes are from Ollama's library pages (checked 2026-11-29); Ollama describes
+`qwen2.5-coder` as code-specific. Ollama does not publish how much memory a model needs, so "fits"
+is an estimate: the download size plus room for the chat. None of these has been tried on this job.
+The GPU Librarian's models use the same memory, and Ollama cannot move them out of the way.
+
+Vanilla asks Ollama to unload the model as soon as the note is written, so its memory is only in
+use for the minute or so that takes.
+
+This writes notes. It does not build anything: no model that fits in 16 GB can stand in for Claude
+Code or Gemini CLI doing the building, and Vanilla has no setting for that.
 
 After the first hand-off, run `ollama ps`. Its Processor column says `100% GPU` when the model fit
 on the card. A split such as `48%/52% CPU/GPU` means part of it is in ordinary memory: it still
@@ -49,8 +57,10 @@ works, only slower. If a note takes more than five minutes, Vanilla stops waitin
 agent writes it.
 
 **On a 16 GB Mac:** the memory is shared between macOS, the apps, Claude Code and the Librarian's
-models. Only the small `gemma3:4b` would fit beside them, it writes weaker notes, and the saving per
-note is small. Leaving it off costs nothing: Studio writes the note as it always has.
+models, so while a note is being written the computer may slow down. If that is a nuisance, set
+`context_tokens: 8192` (longer chats then fall back to the Studio agent), use `gemma3:4b`, or leave
+the writer off, which costs nothing: Studio writes the note as it always has. It has never been run
+on a Mac.
 
 Two more settings exist; leave them alone unless you need them:
 

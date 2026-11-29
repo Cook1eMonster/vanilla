@@ -18,9 +18,10 @@ Facts taken from the vendors' documentation rather than assumed:
 
   - Ollama: `POST /api/chat` with `stream: false` returns one JSON object whose text is in
     `message.content`; `format` takes a JSON schema; `options.num_ctx` sets how much the model
-    reads; `GET /api/tags` lists downloaded models. What Ollama does with a prompt longer than
-    `num_ctx` is not documented, so the chat is measured before it is sent and refused when it
-    might not fit.
+    reads; `keep_alive: 0` unloads the model as soon as it has answered (the default keeps it
+    loaded for five minutes); `GET /api/tags` lists downloaded models. What Ollama does with a
+    prompt longer than `num_ctx` is not documented, so the chat is measured before it is sent
+    and refused when it might not fit.
   - Claude Code: `--session-id <uuid>` chooses a session's id, and its transcript is saved as
     `<session-id>.jsonl` under the projects folder. The line format inside that file is internal
     to Claude Code and can change between versions, so it is read defensively: if no chat can be
@@ -458,6 +459,9 @@ def draft_handoff(
         "stream": False,
         "format": NOTE_SCHEMA,
         "options": {"num_ctx": writer.context_tokens, "temperature": 0},
+        # A note is written now and then, so hand the memory straight back: on a computer whose
+        # memory is shared with everything else, a model left loaded slows the rest down.
+        "keep_alive": 0,
     }
     base = writer.endpoint.rstrip("/")
     try:

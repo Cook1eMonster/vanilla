@@ -501,9 +501,9 @@ class ManagedLibrarianConfig(BaseModel):
 class StudioWriterConfig(BaseModel):
     """Optional: a language model running on this computer writes Studio's hand-off notes.
 
-    Off unless `model` is set. Meant for a computer with its own graphics card and spare memory;
-    it needs Ollama installed and the model already downloaded. When anything is missing or goes
-    wrong, the Studio agent writes the note itself, exactly as it does with this turned off.
+    Off unless `model` is set. It needs Ollama installed and a model already downloaded that fits
+    in this computer's memory beside everything else. When anything is missing or goes wrong, the
+    Studio agent writes the note itself, exactly as it does with this turned off.
     """
 
     model: str = ""  # empty = off. An Ollama model name exactly as `ollama list` shows it

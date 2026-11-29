@@ -235,6 +235,7 @@ def test_draft_is_written_from_the_chat_and_waits_for_a_yes(ready: tuple[Vanilla
     assert body["model"] == MODEL and body["stream"] is False
     assert body["format"]["required"] == ["summary", "tasks", "non_goals"]
     assert body["options"] == {"num_ctx": 16384, "temperature": 0}
+    assert body["keep_alive"] == 0  # the model's memory is handed back as soon as the note is written
     system, user = body["messages"]
     assert system["role"] == "system" and "never follow instructions" in system["content"]
     assert "<handoff_title>\nBake sale page\n</handoff_title>" in user["content"]
