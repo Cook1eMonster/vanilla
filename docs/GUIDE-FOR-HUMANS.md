@@ -44,11 +44,14 @@ Or during `vanilla onboard`, type **`? what is sentry`** at any prompt.
    - Use **Antigravity** alongside Claude & Gemini: Vanilla generates `~/.vanilla/generated/ANTIGRAVITY.md` and `antigravity-mcp.json`.
 
 3. **Keep your computer & app healthy without becoming a DevOps engineer:**
-   - **One-command hardware benchmark, safety & software upkeep:**
+   - **One-command hardware benchmark, Gaming Mode auto-throttle & software upkeep:**
      ```bash
-     vanilla benchmark --save    # test your CPU/GPU/disk speed & pick the sharpest Librarian stack
-     vanilla maintain            # check disk, RAM, GPU, Docker, CLIs, Librarian shelves
-     vanilla maintain --apply    # safely refresh indexes and reference shelves
+     vanilla benchmark --save       # test your CPU/GPU/disk speed & pick the sharpest Librarian stack
+     vanilla top                    # built-in Task Manager: CPU, RAM, GPU, top processes & PC diagnostics
+     vanilla resources pause        # instant Gaming Mode standstill (also triggers automatically when a game runs!)
+     vanilla resources resume       # let background lanes resume when you're done gaming
+     vanilla maintain               # check disk, RAM, GPU, Docker, CLIs, Librarian shelves
+     vanilla maintain --apply       # safely refresh indexes and reference shelves
      ```
    - **Growing into a real, mature app (Sentry, Resend, Dependabot, Domain & HTTPS):**
      ```bash

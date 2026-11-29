@@ -19,6 +19,7 @@ Vanilla wraps your AI coding agents (`claude`, `gemini`, and Antigravity) around
   - **One-Command Build Launch (`vanilla go [--autopilot]`)** — starts the factory from start until an executive decision is required (supervised default), or opt-in `--autopilot` (explicitly marked *not recommended*; Coordinator takes sensible non-destructive product & modern-UI decisions for Swiss-clock reliability, still never spending money or deleting data, and notifies you when done).
 - **Token-Economical Dynamic Skill Switching & Marketplace Discovery** — treats your Claude & Gemini weekly allowance as a precious resource: `software-engineer` is always loaded as a tiny core skill, `vanilla skills route` activates only the 1–2 relevant skills on demand, and `vanilla skills search` discovers new skills across Anthropic's and Google's marketplaces.
 - **20%–40% Context Auto-Management & Seamless Fresh-Window Rotation** — `vanilla context check` monitors load against the 20%–40% sweet spot; `vanilla context rotate` saves a `<=80`-line handoff capsule so `vanilla home --resume` opens a fresh low-context window seamlessly without losing state.
+- **Auto-Throttle, Gaming Mode & Task-Manager Diagnostics (`vanilla top` / `vanilla resources`)** — automatically slows down background build lanes or pauses lanes & GPU usage to a complete **standstill** the moment you launch a game, heavy GPU app, or run low on CPU/RAM/VRAM, then resumes smoothly when you're done; also inspects top processes and flags stuck/runaway CPU, RAM pressure, GPU overheating, and disk issues.
 - **Mature-Project Ops & Hardware Upkeep Autopilot** — `vanilla ops status|setup` lets your agents wire up **Dependabot**, **CI/CD**, **Sentry** (crash radar), **Resend** (app email), and **Domain/DNS/HTTPS** while keeping billing and legal ownership safely in your hands; `vanilla maintain` checks disk, RAM, GPU, Docker leftovers, CLI health, and Librarian shelves in one command.
 - **Plain-English Glossary (`vanilla explain`)** — explains scary terms (`terminal`, `git`, `github`, `pull request`, `ci/cd`, `sentry`, `resend`, `dns`, `mcp`, `openspec`, etc.) in plain English anytime.
 - **Instant Claude ↔ Gemini Switching & Allowance Failover** — switch primary CLI or any lane anytime (`vanilla switch gemini` / `vanilla switch claude`), with optional automatic failover in build lanes when one provider runs out of allowance.
@@ -100,9 +101,11 @@ vanilla skills search "postgres migrations"
 vanilla context check [--tokens 380000]
 vanilla context rotate studio --goal "..." --next "..."
 
-# Plain-English help, Secret & PII Leak Guard, hardware benchmark & upkeep, mature-project ops autopilot
+# Plain-English help, Secret & PII Leak Guard, hardware benchmark, Auto-Throttle (Gaming Mode) & ops autopilot
 vanilla explain [term]
 vanilla benchmark [--save] [--json]
+vanilla top [--json]
+vanilla resources status|diagnose|pause|resume
 vanilla safety check [path] [--strict]
 vanilla safety install-hook [path]
 vanilla maintain [--apply]

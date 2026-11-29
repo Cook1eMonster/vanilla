@@ -38,6 +38,12 @@ from vanilla.metrics import metrics_db_path, record_tool_call, summarize_metrics
 from vanilla.observer import add_improvement, ledger_db_path, list_improvements, observe_workflow
 from vanilla.ops import inspect_production_ops, run_maintenance_check, setup_ops_service
 from vanilla.researcher import ResearchDomain, build_research_strategy, run_research
+from vanilla.resource_monitor import (
+    diagnose_system_issues,
+    evaluate_throttle,
+    sample_system_resources,
+    snapshot_to_dict,
+)
 from vanilla.safety import scan_for_secrets_and_pii
 from vanilla.skills_manager import (
     render_active_skills_block,
@@ -613,6 +619,30 @@ def build_mcp_server(cfg: VanillaConfig | None = None, home: Path | None = None)
         res = format_benchmark_summary(hw.benchmark) if hw.benchmark else {}
         _track("hardware_benchmark", hw.recommended_librarian_profile.value, 1, t0)
         return json.dumps(res, indent=2)
+
+    @mcp.tool(
+        description="Inspect live host CPU, RAM, GPU utilization/VRAM/temperature, top running processes, Auto-Throttle (Gaming Mode) state, and system diagnostics."
+    )
+    def system_resources() -> str:
+        t0 = time.monotonic()
+        anchor = Path(config.project.path) if (config.project and Path(config.project.path).is_dir()) else Path.cwd()
+        snap = sample_system_resources(config.resource_guard, disk_path=anchor, home=resolved_home)
+        decision = evaluate_throttle(
+            snap, config.resource_guard, base_workers=config.hardware.recommended_test_workers
+        )
+        issues = diagnose_system_issues(snap, config.resource_guard)
+        _track("system_resources", decision.state, len(issues), t0)
+        return json.dumps(snapshot_to_dict(snap, decision, issues), indent=2)
+
+    @mcp.tool(
+        description="Run Task-Manager diagnostics to flag runaway/high-CPU processes, RAM/swap pressure, GPU overheating, zombie processes, or low disk space."
+    )
+    def system_diagnose() -> str:
+        t0 = time.monotonic()
+        snap = sample_system_resources(config.resource_guard, home=resolved_home)
+        issues = diagnose_system_issues(snap, config.resource_guard)
+        _track("system_diagnose", "issues", len(issues), t0)
+        return json.dumps([i.__dict__ for i in issues], indent=2)
 
     @mcp.tool(description="Analyze recent light metrics and propose concrete workflow improvements.")
     def workflow_observe(days: int = 14) -> str:

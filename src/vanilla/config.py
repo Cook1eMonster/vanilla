@@ -396,6 +396,46 @@ class ResearcherConfig(BaseModel):
     custom_portals: list[str] = Field(default_factory=list)
 
 
+class ResourceGuardConfig(BaseModel):
+    """Auto-throttle & gaming/foreground protection so Vanilla never lags the user's PC."""
+
+    enabled: bool = True
+    auto_throttle: bool = True
+    pause_on_game_detected: bool = True
+    cpu_throttle_pct: float = Field(default=75.0, ge=20.0, le=99.0)
+    cpu_pause_pct: float = Field(default=90.0, ge=30.0, le=100.0)
+    gpu_util_pause_pct: float = Field(default=45.0, ge=10.0, le=100.0)
+    gpu_vram_pause_pct: float = Field(default=50.0, ge=15.0, le=100.0)
+    gpu_temp_warn_c: int = Field(default=83, ge=60, le=105)
+    min_free_ram_gb: float = Field(default=4.0, ge=0.5, le=64.0)
+    cooldown_poll_sec: int = Field(default=30, ge=5, le=300)
+    watched_foreground_apps: list[str] = Field(
+        default_factory=lambda: [
+            "cyberpunk2077",
+            "eldenring",
+            "bg3",
+            "cs2",
+            "dota2",
+            "valorant",
+            "fortnite",
+            "overwatch",
+            "league of legends",
+            "helldivers2",
+            "gta5",
+            "starfield",
+            "wow",
+            "diablo",
+            "r5apex",
+            "cod",
+            "minecraft",
+            "blender",
+            "resolve",
+            "obs64",
+            "unrealengine",
+        ]
+    )
+
+
 class UserProfile(BaseModel):
     owner_name: str = ""
     about: str = ""
@@ -422,6 +462,7 @@ class VanillaConfig(BaseModel):
     researcher: ResearcherConfig = Field(default_factory=ResearcherConfig)
     accountant: AccountantConfig = Field(default_factory=AccountantConfig)
     metrics: MetricsConfig = Field(default_factory=MetricsConfig)
+    resource_guard: ResourceGuardConfig = Field(default_factory=ResourceGuardConfig)
 
     def get_lane(self, name: str) -> LaneConfig | None:
         for lane in self.lanes:

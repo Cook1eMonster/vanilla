@@ -68,6 +68,13 @@ from vanilla.onboarding.graph import (
 )
 from vanilla.ops import inspect_production_ops, run_maintenance_check, setup_ops_service
 from vanilla.researcher import ResearchDomain, build_research_strategy, run_research
+from vanilla.resource_monitor import (
+    diagnose_system_issues,
+    evaluate_throttle,
+    sample_system_resources,
+    set_manual_pause,
+    snapshot_to_dict,
+)
 from vanilla.routines import (
     render_schedule_instructions,
     run_head_librarian,
@@ -111,6 +118,7 @@ context_app = typer.Typer(help="20%-40% context window auto-manager and seamless
 mcp_app = typer.Typer(help="Run Vanilla's MCP server (Clock, Calculator, Librarian, Researcher, Accountant, Ops, Studio, Skills, Context).")
 tools_app = typer.Typer(help="Direct terminal access to Clock, Calculator, and Librarian.")
 safety_app = typer.Typer(help="Accidental-harm protection: scan for leaked API keys, private keys, tracked .env & personal emails.")
+resources_app = typer.Typer(help="Resource Monitor, Auto-Throttle (Gaming Mode) & Task-Manager diagnostics.")
 improve_app = typer.Typer(help="User improvement requests and autonomous observer proposals.")
 
 app.add_typer(lanes_app, name="lanes")
@@ -125,6 +133,7 @@ app.add_typer(context_app, name="context")
 app.add_typer(mcp_app, name="mcp")
 app.add_typer(tools_app, name="tools")
 app.add_typer(safety_app, name="safety")
+app.add_typer(resources_app, name="resources")
 app.add_typer(improve_app, name="improve")
 
 console = Console()
@@ -430,6 +439,120 @@ def cmd_benchmark(
     console.print(f"[bold]Decision:[/bold] {bench.rationale}")
     if save:
         console.print("[green]Saved benchmark results to `~/.vanilla/config.yaml`.[/green]")
+
+
+def _render_resources_view(as_json: bool = False) -> None:
+    cfg = load_config()
+    anchor = Path(cfg.project.path) if (cfg.project and Path(cfg.project.path).is_dir()) else Path.cwd()
+    snap = sample_system_resources(cfg.resource_guard, disk_path=anchor)
+    decision = evaluate_throttle(
+        snap, cfg.resource_guard, base_workers=cfg.hardware.recommended_test_workers
+    )
+    issues = diagnose_system_issues(snap, cfg.resource_guard)
+    if as_json:
+        console.print_json(json.dumps(snapshot_to_dict(snap, decision, issues)))
+        return
+
+    badge = (
+        "[bold green]FULL SPEED[/bold green]"
+        if decision.state == "full_speed"
+        else "[bold yellow]THROTTLED[/bold yellow]"
+        if decision.state == "throttled"
+        else "[bold red]STANDSTILL (USER PRIORITY)[/bold red]"
+    )
+    gpu_summary = (
+        "; ".join(
+            f"{g.name}: {g.utilization_pct:.0f}% util, {g.vram_used_mb}/{g.vram_total_mb} MB ({g.vram_used_pct:.0f}%)"
+            + (f", {g.temperature_c}°C" if g.temperature_c is not None else "")
+            for g in snap.gpus
+        )
+        if snap.gpus
+        else "None / CPU-only"
+    )
+    console.print(
+        Panel(
+            f"Auto-Throttle State: {badge}\n"
+            f"Workers allowed: {decision.recommended_workers} | GPU Librarian allowed: {'YES' if decision.allow_gpu_librarian else 'NO (yielded)'}\n"
+            f"CPU: {snap.cpu_pct:.1f}% | RAM: {snap.ram_available_gb:.1f}/{snap.ram_total_gb:.1f} GB free ({snap.ram_used_pct:.0f}% used) | Swap: {snap.swap_used_pct:.0f}% | Disk free: {snap.disk_free_gb:.1f} GB\n"
+            f"GPU: {gpu_summary}\n"
+            f"Reason: {'; '.join(decision.reasons)}",
+            title="[bold cyan]Vanilla Resource Monitor & Auto-Throttle[/bold cyan]",
+            expand=False,
+        )
+    )
+
+    if snap.top_ram_processes:
+        ptable = Table(title="Top Processes (Task Manager Snapshot)")
+        ptable.add_column("PID", justify="right")
+        ptable.add_column("Process", style="bold")
+        ptable.add_column("CPU %", justify="right")
+        ptable.add_column("RAM (MB)", justify="right")
+        ptable.add_column("Status")
+        for p in snap.top_ram_processes[:6]:
+            ptable.add_row(str(p.pid), p.name, f"{p.cpu_pct:.1f}", f"{p.ram_mb:.1f}", p.status)
+        console.print(ptable)
+
+    if issues:
+        itable = Table(title="System Diagnostics & Flagged Issues")
+        itable.add_column("Severity", style="bold")
+        itable.add_column("Issue")
+        itable.add_column("Details & Suggestion")
+        for iss in issues:
+            sev = (
+                "[red]CRITICAL[/red]"
+                if iss.severity == "critical"
+                else "[yellow]WARN[/yellow]"
+                if iss.severity == "warning"
+                else "[cyan]INFO[/cyan]"
+            )
+            itable.add_row(sev, iss.title, f"{iss.detail} {iss.suggestion}")
+        console.print(itable)
+    else:
+        console.print("[green]Diagnostics clean: no runaway processes, memory pressure, or thermal issues detected.[/green]")
+
+
+@resources_app.command("status")
+def cmd_resources_status(
+    as_json: bool = typer.Option(False, "--json", help="Print raw JSON snapshot."),
+) -> None:
+    """Show live CPU, RAM, GPU, Auto-Throttle state, top processes, and flagged PC issues."""
+    _render_resources_view(as_json=as_json)
+
+
+@app.command("top")
+def cmd_top(
+    as_json: bool = typer.Option(False, "--json", help="Print raw JSON snapshot."),
+) -> None:
+    """Shortcut for `vanilla resources status` (built-in Task Manager + Auto-Throttle status)."""
+    _render_resources_view(as_json=as_json)
+
+
+@resources_app.command("diagnose")
+def cmd_resources_diagnose() -> None:
+    """Flag stuck/high-CPU processes, RAM pressure, GPU thermals, zombie processes & disk issues."""
+    cfg = load_config()
+    snap = sample_system_resources(cfg.resource_guard)
+    issues = diagnose_system_issues(snap, cfg.resource_guard)
+    if not issues:
+        console.print("[green]No system issues flagged — your PC is running smoothly.[/green]")
+        return
+    for iss in issues:
+        console.print(f"[{iss.severity.upper()}] {iss.title}: {iss.detail} -> {iss.suggestion}")
+
+
+@resources_app.command("pause")
+def cmd_resources_pause() -> None:
+    """Instantly put all Vanilla background lanes & GPU usage into Gaming/User-Priority Standstill."""
+    p = set_manual_pause(True)
+    console.print(f"[yellow]Vanilla set to STANDSTILL (Gaming Mode ON).[/yellow] Marker: {p}")
+    console.print("Run `vanilla resources resume` whenever you're done gaming.")
+
+
+@resources_app.command("resume")
+def cmd_resources_resume() -> None:
+    """Resume normal Vanilla Auto-Throttle operation after manual Gaming/User-Priority pause."""
+    set_manual_pause(False)
+    console.print("[green]Manual pause cleared — Vanilla lanes may resume automatically.[/green]")
 
 
 @skills_app.command("list")

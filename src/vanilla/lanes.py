@@ -20,6 +20,7 @@ from vanilla.agents.base import AgentRunRequest, RunMode
 from vanilla.agents.registry import get_backend
 from vanilla.config import AgentName, LaneConfig, VanillaConfig, vanilla_home
 from vanilla.metrics import metrics_db_path, record_run
+from vanilla.resource_monitor import evaluate_throttle, sample_system_resources
 from vanilla.tools.librarian import BuiltinLibrarian
 
 QUEUE_LINE_RE = re.compile(
@@ -213,6 +214,37 @@ def run_lane(
             exit_code = 2
             break
 
+        # Auto-throttle / Gaming Mode guard: yield CPU/RAM/GPU completely when user is gaming or busy
+        effective_workers = workers
+        allow_librarian_refresh = True
+        low_priority = False
+        if cfg.resource_guard.enabled and cfg.resource_guard.auto_throttle:
+            while True:
+                snap = sample_system_resources(cfg.resource_guard, disk_path=folder, home=resolved_home)
+                decision = evaluate_throttle(snap, cfg.resource_guard, base_workers=workers)
+                if decision.state == "standstill":
+                    why = "; ".join(decision.reasons)
+                    if dry_run:
+                        log_fn(f"[dry-run] Auto-throttle STANDSTILL active ({why}) — would wait until PC is free.")
+                        return 0
+                    log_fn(
+                        f"Auto-throttle STANDSTILL ({why}) — pausing lane '{lane.name}' & yielding GPU; "
+                        f"checking again in {cfg.resource_guard.cooldown_poll_sec}s."
+                    )
+                    if _interruptible_sleep(cfg.resource_guard.cooldown_poll_sec, stop_file):
+                        log_fn("STOP-CHAIN appeared during auto-throttle pause: stopping.")
+                        return 2
+                    continue
+                effective_workers = decision.recommended_workers
+                allow_librarian_refresh = decision.allow_gpu_librarian
+                low_priority = decision.low_priority
+                if decision.state == "throttled":
+                    log_fn(
+                        f"Auto-throttle THROTTLED ({'; '.join(decision.reasons)}) — "
+                        f"workers={effective_workers}, GPU Librarian yielded."
+                    )
+                break
+
         rc, dirty = _git(folder, "status", "--porcelain")
         if rc == 0 and dirty.strip():
             log_fn(f"Uncommitted changes in {folder}: stopping so nothing is lost.")
@@ -227,8 +259,8 @@ def run_lane(
                 break
             _git(folder, "pull", "--quiet", "--ff-only")
 
-        # Best-effort Librarian refresh before starting the next item
-        if cfg.tools.librarian_mode == "builtin" and cfg.project and not dry_run:
+        # Best-effort Librarian refresh before starting the next item (skipped when throttled to yield GPU/CPU)
+        if allow_librarian_refresh and cfg.tools.librarian_mode == "builtin" and cfg.project and not dry_run:
             try:
                 lib = BuiltinLibrarian(
                     Path(cfg.project.path),
@@ -322,7 +354,10 @@ def run_lane(
             model=model,
             effort=effort,
             session_name=f"chain-{nxt.item_id}",
-            env_overrides={"PYTEST_WORKERS": str(workers)},
+            env_overrides={
+                "PYTEST_WORKERS": str(effective_workers),
+                "VANILLA_LOW_PRIORITY": "1" if low_priority else "0",
+            },
             log_file=log_path,
         )
 
