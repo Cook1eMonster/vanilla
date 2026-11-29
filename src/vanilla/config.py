@@ -308,6 +308,9 @@ class ToolsConfig(BaseModel):
     calculator_enabled: bool = True
     librarian_mode: Literal["builtin", "external", "disabled"] = "builtin"
     external_librarian_url: str = "http://127.0.0.1:8765/mcp"
+    # Name of this project's collection on the Librarian server. Empty = identify it by folder
+    # (this computer) or git remote (another computer). Set by the managed Librarian.
+    external_librarian_repo: str = ""
     mcp_host: str = "127.0.0.1"
     mcp_port: int = 8766
     core_instruction: str = DEFAULT_CORE_INSTRUCTION
@@ -487,6 +490,14 @@ class LauncherConfig(BaseModel):
     start_docker: bool = True  # start Docker in the background when it is installed but not running
 
 
+class ManagedLibrarianConfig(BaseModel):
+    """The GPU Librarian that Vanilla itself installs and starts on this computer."""
+
+    enabled: bool | None = None  # None = not asked yet; True = installed and started by Vanilla; False = declined
+    repo_url: str = ""  # empty = the `librarian-mcp` sibling of the repository Vanilla was cloned from
+    autostart: bool = True  # start it in the background whenever Vanilla opens
+
+
 class UserProfile(BaseModel):
     owner_name: str = ""
     about: str = ""
@@ -516,6 +527,7 @@ class VanillaConfig(BaseModel):
     resource_guard: ResourceGuardConfig = Field(default_factory=ResourceGuardConfig)
     local_runners: LocalRunnersConfig = Field(default_factory=LocalRunnersConfig)
     launcher: LauncherConfig = Field(default_factory=LauncherConfig)
+    managed_librarian: ManagedLibrarianConfig = Field(default_factory=ManagedLibrarianConfig)
 
     def get_lane(self, name: str) -> LaneConfig | None:
         for lane in self.lanes:

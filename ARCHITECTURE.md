@@ -42,6 +42,7 @@ src/vanilla/
 ├── lanes.py              Queue parser, cross-platform unattended lane runner (with Claude<->Gemini failover), and read-only lane watcher
 ├── coordinator.py        Interactive Coordinator launcher and <=100-line clock-stamped state file validator
 ├── routines.py           5-step weekly routine (Head Librarian -> Researcher -> Accountant -> CEO -> Site Check) & cron/systemd/Task Scheduler generators
+├── managed_librarian.py  The GPU Librarian that Vanilla installs and starts itself: clone + `uv sync` into Vanilla's home, per-machine `repos.yaml` generated from Vanilla's config, background server start, first index
 ├── updater.py            Self-update: compares this checkout with `origin/main`, lists what is new, and moves forward by fast-forward only (never when the copy has local changes, its own commits, or sits on another branch)
 ├── launcher.py           What the desktop shortcut runs (`vanilla start`): core-tool checks, starting Docker in the background, and writing the Desktop shortcut for macOS, Windows and Linux
 ├── system_check.py       Weekly pre-flight (no AI): re-reads hardware & installed software, diffs against last week's snapshot, flags stored settings that no longer match the machine, files grouped proposals
@@ -58,6 +59,7 @@ src/vanilla/
 - `metrics.sqlite` — Light numbers-only telemetry (run durations, retries, context fill, tool call counts/latency). Never stores source code or personal data.
 - `accounting.sqlite` — Monthly expenses, weekly subscription allowance readings, and GitHub Actions minute snapshots.
 - `improvements.sqlite` — Unified backlog of user improvement requests (`source=user`) and observer/self-audit proposals (`source=observer`).
+- `managed-librarian/` — The managed GPU Librarian: its checkout (`librarian-mcp/`), generated `repos.yaml`, index data, and `server.log`. Present only after `vanilla tools librarian install`.
 - `system-snapshot.json` — Last weekly system check's hardware & software facts (model names and version numbers only; no hostname, user name or paths), plus the snapshot it was compared against.
 - `librarian/<project>.sqlite` — Incremental FTS5 + symbol + git-history index for the project.
 - `librarian/shelf-<name>.sqlite` — Isolated `mature`-posture reference shelves (e.g. 212-page `web-guidance`), queried on demand without bloating context.
@@ -72,7 +74,7 @@ src/vanilla/
 1. **No onboarding step can be skipped.** Every LangGraph node verifies all earlier steps are recorded in `completed_steps`, and `validate_all_steps_completed` verifies all 14 steps finished (Phase 1 Steps 1–3 strictly non-agentic; Phase 2 Steps 4–14 AI-superpowered).
 2. **Measured, never estimated.** Time comes from the host clock; arithmetic comes from the AST calculator; session token usage deduplicates streaming request IDs so numbers are never inflated.
 3. **Read-only means enforced.** Weekly Site Checks run deterministic read-only collectors first and constrain the agent's write permissions to a single brief file.
-4. **Zero-GPU default, GPU optional.** Any developer can run `uv sync && uv run vanilla onboard` without installing PyTorch/CUDA. With `librarian_mode: external` (`vanilla tools librarian external`), Vanilla's own Librarian tools forward to a running [`librarian-mcp`](https://github.com/Cook1eMonster/librarian-mcp) server and fall back to the built-in keyword index whenever that server is not running or does not index the project. The agent sees one set of tools either way, and the built-in index is kept fresh in both modes. Vanilla does not install or start `librarian-mcp`, and does not register projects in its `repos.yaml`.
+4. **Zero-GPU default, GPU optional.** Any developer can run `uv sync && uv run vanilla onboard` without installing PyTorch/CUDA. With `librarian_mode: external`, Vanilla's own Librarian tools forward to a running `librarian-mcp` server and fall back to the built-in keyword index whenever that server is not running or does not index the project. The agent sees one set of tools either way, and the built-in index is kept fresh in both modes. `vanilla tools librarian install` makes Vanilla manage that server itself: it clones `librarian-mcp` (the sibling of the repository Vanilla was cloned from; no address is hardcoded) into `~/.vanilla/managed-librarian/`, generates a `repos.yaml` describing only this computer and this project, starts the server in the background, and addresses the project by its collection name. Nothing is downloaded without the person's yes.
 5. **Containment against runaway or hallucinated agent loops.**
    - **Code-enforced caps**: `MAX_CEO_RETOURS = 2`, `MAX_GAPS_PER_REPORT = 5`, `MAX_CEO_INITIATIVES = 5`, `max_rounds <= 3` in Researcher.
    - **Acyclic DAG**: `Librarian -> Researcher -> Accountant -> CEO (<=2 bounded retours) -> Coordinator -> Human`. No open agent-to-agent chatrooms.

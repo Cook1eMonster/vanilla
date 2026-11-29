@@ -25,7 +25,9 @@ from vanilla.config import (
     AgentName,
     ExperienceLevel,
     LaneConfig,
+    LibrarianProfile,
     SubscriptionEntry,
+    VanillaConfig,
     load_config,
     save_config,
     vanilla_home,
@@ -63,7 +65,12 @@ from vanilla.discovery import discover_environment, discover_hardware
 from vanilla.factory_runner import run_factory_go, save_project_blueprint
 from vanilla.installer import build_install_plan, execute_install_plan, merge_mcp_into_settings
 from vanilla.lanes import check_lane_alerts, lane_status, run_lane
-from vanilla.launcher import check_core_tools, create_desktop_shortcut, ensure_docker_running
+from vanilla.launcher import (
+    StartCheck,
+    check_core_tools,
+    create_desktop_shortcut,
+    ensure_docker_running,
+)
 from vanilla.local_runners import (
     compute_optimal_runner_plan,
     decide_ci_routing,
@@ -79,6 +86,12 @@ from vanilla.local_runners import (
     sync_runners_with_throttle,
     write_runners_compose,
 )
+from vanilla.managed_librarian import checkout_dir as managed_librarian_checkout
+from vanilla.managed_librarian import collection_name as managed_collection_name
+from vanilla.managed_librarian import default_repo_url as default_librarian_repo_url
+from vanilla.managed_librarian import ensure_server_running as ensure_librarian_server_running
+from vanilla.managed_librarian import install as install_managed_librarian
+from vanilla.managed_librarian import is_installed as managed_librarian_installed
 from vanilla.metrics import metrics_db_path, scan_claude_project_sessions, summarize_metrics
 from vanilla.observer import (
     add_improvement,
@@ -246,6 +259,46 @@ def _stdin_is_interactive() -> bool:
     return bool(sys.stdin and sys.stdin.isatty() and sys.stdout and sys.stdout.isatty())
 
 
+MANAGED_LIBRARIAN_OFFER = (
+    "This computer can run the GPU Librarian, which finds the right code much more often than keyword search.\n"
+    "It needs about 5 GB of downloads and uses roughly 5 to 6 GB of memory while it is searching.\n"
+    "Keyword search keeps working either way."
+)
+
+
+def _install_managed_librarian(cfg: VanillaConfig) -> bool:
+    """Download, configure and start the GPU Librarian on this computer; switch Vanilla to use it."""
+    repo_url = cfg.managed_librarian.repo_url or default_librarian_repo_url(install_root())
+    console.print("Downloading and installing the Librarian. This can take several minutes…")
+    result = install_managed_librarian(cfg, repo_url=repo_url)
+    if not result.ok:
+        console.print(f"[red]{result.detail}[/red]")
+        console.print("Nothing else was changed: keyword search keeps answering.")
+        return False
+    cfg.managed_librarian.enabled = True
+    cfg.tools.librarian_mode = "external"
+    cfg.tools.external_librarian_repo = managed_collection_name(cfg)
+    save_config(cfg)
+    reset_librarian_caches()
+    console.print(f"[green]{result.detail}[/green]")
+    _state, sentence = ensure_librarian_server_running(cfg)
+    console.print(f"Librarian: {sentence}")
+    return True
+
+
+def _update_managed_librarian() -> None:
+    """Bring the managed Librarian forward too, by the same fast-forward-only rule as Vanilla itself."""
+    if not managed_librarian_installed():
+        return
+    root = managed_librarian_checkout()
+    status = check_for_update(root)
+    if status.update_available:
+        result = apply_update(root)
+        console.print(f"Librarian: {result.detail}" + (" Restart it to use the new version." if result.updated else ""))
+    elif status.state == "local_changes":
+        console.print(f"[yellow]Librarian: {status.detail}[/yellow]")
+
+
 def _print_update_status(status: UpdateStatus) -> None:
     if status.update_available:
         console.print(f"[bold yellow]{status.detail}[/bold yellow]  (yours: {status.current} → latest: {status.latest})")
@@ -268,13 +321,15 @@ def cmd_update(
     """Get the latest Vanilla from GitHub. Only ever moves forward to the published version; never touches your projects."""
     status = check_for_update()
     _print_update_status(status)
-    if check or not status.update_available:
+    if check:
         return
-    result = apply_update()
-    if not result.updated:
-        console.print(f"[red]{result.detail}[/red]")
-        raise typer.Exit(code=1)
-    console.print(f"[green]{result.detail}[/green]")
+    if status.update_available:
+        result = apply_update()
+        if not result.updated:
+            console.print(f"[red]{result.detail}[/red]")
+            raise typer.Exit(code=1)
+        console.print(f"[green]{result.detail}[/green]")
+    _update_managed_librarian()
 
 
 @app.command("start", rich_help_panel="Everyday Cockpit")
@@ -320,10 +375,28 @@ def cmd_start(
         "optional": "[dim]not running[/dim]",
         "missing": "[red]missing[/red]",
     }
+    if cfg.managed_librarian.enabled and cfg.managed_librarian.autostart:
+        lib_state, lib_sentence = ensure_librarian_server_running(cfg)
+        checks.append(StartCheck("Librarian", lib_state, lib_sentence))
     table = Table(show_header=False, box=None, padding=(0, 1))
     for item in checks:
         table.add_row(item.name, badges[item.state], item.detail + (f"  →  {item.fix}" if item.fix else ""))
     console.print(table)
+
+    # 2b. Offer the GPU Librarian once, on a computer whose hardware was measured as able to run it.
+    if (
+        cfg.onboarded
+        and cfg.managed_librarian.enabled is None
+        and cfg.hardware.recommended_librarian_profile == LibrarianProfile.HYBRID_GPU_FULL
+        and _stdin_is_interactive()
+    ):
+        console.print(MANAGED_LIBRARIAN_OFFER)
+        if typer.confirm("Install it now?", default=False):
+            _install_managed_librarian(cfg)
+        else:
+            cfg.managed_librarian.enabled = False
+            save_config(cfg)
+            console.print("Not installed. You can do it later with `vanilla tools librarian install`.")
 
     # 3. First time on this computer: guided setup.
     if not cfg.onboarded:
@@ -2091,14 +2164,20 @@ def cmd_tools_calc(
 @tools_app.command("librarian")
 def cmd_tools_librarian(
     mode: str | None = typer.Argument(
-        None, help="Switch mode: `external` (GPU Librarian, keyword fallback), `builtin` (keyword only) or `disabled`. Omit to see which is answering."
+        None,
+        help="`install` (download and start the GPU Librarian on this computer), or switch mode: `external` "
+        "(GPU Librarian, keyword fallback), `builtin` (keyword only), `disabled`. Omit to see which is answering.",
     ),
 ) -> None:
-    """Show which Librarian is answering, or switch between the GPU Librarian and built-in keyword search."""
+    """Show which Librarian is answering, install the GPU Librarian here, or switch between it and keyword search."""
     cfg = load_config()
+    if mode == "install":
+        if not _install_managed_librarian(cfg):
+            raise typer.Exit(code=1)
+        return
     if mode is not None:
         if mode not in ("builtin", "external", "disabled"):
-            console.print("[red]Choose one of: external, builtin, disabled.[/red]")
+            console.print("[red]Choose one of: install, external, builtin, disabled.[/red]")
             raise typer.Exit(code=1)
         cfg.tools.librarian_mode = mode  # type: ignore[assignment]
         save_config(cfg)

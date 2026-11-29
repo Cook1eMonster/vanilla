@@ -208,7 +208,9 @@ def external_librarian_for(
     url = cfg.tools.external_librarian_url.strip()
     if not url:
         return None
-    if is_loopback_url(url):
+    if cfg.tools.external_librarian_repo.strip():
+        repo = cfg.tools.external_librarian_repo.strip()  # the collection's own name: never guessed
+    elif is_loopback_url(url):
         repo = str(Path(cfg.project.path).expanduser())
     elif cfg.project.remote:
         repo = cfg.project.remote
