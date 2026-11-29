@@ -9,7 +9,7 @@ Vanilla wraps your terminal AI coding agents (`claude`, `gemini`, or both) with 
   - **The Coordinator** — interactive session with a compact `<=100`-line clock-stamped state file, task sizing, collision checks, and weekly read-only Site Checks.
   - **The Researcher** — employed whenever you ask, when an agent is unsure, or when external evidence better aligns with your goals. Plans a search strategy first, searches Google by default + authoritative public portals (GitHub/Stack Overflow/YouTube for software, PubMed/arXiv for science & medicine, primary portals for law/finance/engineering), eyeballs results, retries if weak without going too far (bounded 1–3 rounds), and returns a concise cited brief.
 - **Instant Claude ↔ Gemini Switching & Allowance Failover** — switch primary CLI or any lane anytime (`vanilla switch gemini` / `vanilla switch claude`), with optional automatic failover in build lanes when one provider runs out of allowance.
-- **9-Step Non-Skippable LangGraph Onboarding** — discovers your OS/environment, full machine hardware (CPU, GPU, RAM, disk), objectives, and project type (`greenfield`, `brownfield`, `growth`, `mature`, `maintenance`), explains how every part works, and persists progress in SQLite so no step can ever be skipped.
+- **10-Step Non-Skippable LangGraph Onboarding + Hardware-Matched Provisioning** — discovers your OS/environment, full machine hardware (CPU, GPU/CUDA driver, RAM, disk), plans and optionally installs the most reliable versions of missing software that fit your hardware (`vanilla setup`), discovers your objectives and project type (`greenfield`, `brownfield`, `growth`, `mature`, `maintenance`), explains how every part works, and persists progress in SQLite so no step can ever be skipped.
 - **Clock & Calculator MCP Tools** — gives the model exact host time (`clock_now`, `clock_diff`) and a safe AST deterministic calculator (`calculate`) so it never guesses durations, counts, percentages, or token math.
 - **Built-in Honesty & Conciseness Posture** — every generated `CLAUDE.md` and `GEMINI.md` enforces:
   > *"Be very concise, be brutally honest, if you don't know an answer just say so."*
@@ -40,27 +40,29 @@ uv run vanilla status
 
 ---
 
-## The 9-Step LangGraph Onboarding Sequence
+## The 10-Step LangGraph Onboarding Sequence
 
 Vanilla uses a compiled LangGraph `StateGraph` with SQLite checkpointing (`~/.vanilla/onboarding.sqlite`). Every node enforces prerequisites so **no step can be skipped**; if you exit midway, running `vanilla onboard` again resumes at the exact next step. Type `? <question>` at any prompt to ask Claude/Gemini a question about the current step.
 
-1. **`welcome_and_overview`** — Explains the Coordinator, Lanes, Librarian, Weekly Routines, Clock & Calculator, and Metrics loop.
+1. **`welcome_and_overview`** — Explains the Coordinator, Librarian, Researcher, Switchable Lanes, Weekly Routines, Clock & Calculator, and Metrics loop.
 2. **`discover_environment`** — Detects OS/WSL, shell, Python, `git`, `gh`, `docker`, `uv`, `node`, `claude`, and `gemini`.
-3. **`discover_hardware`** — Measures CPU model & cores/threads, GPUs & VRAM/power cap, RAM, and disk, then computes safe lane concurrency and per-lane test workers.
-4. **`discover_objectives`** — Sets your primary CLI (`claude`, `gemini`, or `both`), communication style, goals, and approval boundaries.
-5. **`discover_project`** — Inspects your first repository and adapts behavior to its type (`greenfield`, `brownfield`, `growth`, `mature`, `maintenance`).
-6. **`configure_lanes`** — Reviews hardware-recommended lanes and lets you add or remove lanes interactively.
-7. **`configure_weekly_routine`** — Agrees on the schedule and scope for the Head Librarian and read-only Coordinator Site Check.
-8. **`configure_tools_and_rules`** — Enables Clock, Calculator, Librarian mode, light metrics, and the core honesty/conciseness rule.
-9. **`review_and_apply`** — Summarizes every choice, writes `~/.vanilla/config.yaml`, generates `CLAUDE.md`, `GEMINI.md`, MCP configs, clock hooks, and queue templates, and builds the initial Librarian index.
+3. **`discover_hardware`** — Measures CPU model & cores/threads, GPUs & VRAM/driver/power cap, RAM, and disk, then computes safe lane concurrency, per-lane test workers, and hardware tier.
+4. **`discover_objectives`** — Sets your primary CLI (`claude`, `gemini`, or `both`), auto-failover preference, communication style, goals, and approval boundaries.
+5. **`provision_software`** — Plans the most reliable versions of missing software matching your OS package manager and hardware tier (Node LTS, Git, `gh`, `uv`, Claude Code, Gemini CLI, and optional CUDA/MPS GPU embeddings only on capable GPUs), with explicit confirmation before installing.
+6. **`discover_project`** — Inspects your first repository and adapts behavior to its type (`greenfield`, `brownfield`, `growth`, `mature`, `maintenance`).
+7. **`configure_lanes`** — Reviews hardware-recommended lanes and lets you add or remove lanes interactively.
+8. **`configure_weekly_routine`** — Agrees on the schedule and scope for the Head Librarian and read-only Coordinator Site Check.
+9. **`configure_tools_and_rules`** — Enables Clock, Calculator, Researcher, Librarian mode, light metrics, and the core honesty/conciseness rule.
+10. **`review_and_apply`** — Summarizes every choice, writes `~/.vanilla/config.yaml`, generates `CLAUDE.md`, `GEMINI.md`, MCP configs, clock hooks, and queue templates, and builds the initial Librarian index.
 
 ---
 
 ## Core Commands
 
 ```bash
-# Onboarding, switching & health
+# Onboarding, hardware-matched setup, switching & health
 vanilla onboard [--reset] [--yes] [--project PATH]
+vanilla setup [--apply] [--agents claude,gemini] [--with-gpu-librarian] [--register-mcp]
 vanilla switch gemini [--lane primary] [--all-lanes] [--auto-failover]
 vanilla switch claude
 vanilla doctor

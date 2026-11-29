@@ -26,27 +26,34 @@ STEP_EXPLANATIONS: dict[str, str] = {
         "  • Weekly Routine: Head Librarian (written-knowledge housekeeping, never edits code) and\n"
         "    read-only Coordinator Site Check (1-page Executive Brief + next week's plan).\n"
         "  • Clock & Calculator MCP tools + Light Metrics & Observer that proposes improvements.\n\n"
-        "This onboarding runs on a strict 9-step LangGraph state machine: no step can be skipped,\n"
+        "This onboarding runs on a strict 10-step LangGraph state machine: no step can be skipped,\n"
         "and if you quit midway, running `vanilla onboard` again resumes where you left off."
     ),
     "discover_environment": (
-        "Step 2/9 — Environment Discovery.\n"
+        "Step 2/10 — Environment Discovery.\n"
         "Vanilla inspects your OS, shell, Python runtime, Git/GitHub CLI, Docker, and which AI\n"
         "terminal CLIs (`claude`, `gemini`) are installed. Everything is read-only."
     ),
     "discover_hardware": (
-        "Step 3/9 — Full Hardware Discovery.\n"
+        "Step 3/10 — Full Hardware Discovery.\n"
         "Vanilla measures your CPU model & cores, GPU(s) & VRAM, total/free RAM, and free disk.\n"
-        "From those real numbers, it calculates safe lane parallelism and per-lane test workers\n"
-        "so parallel lanes never starve your machine."
+        "From those real numbers, it calculates safe lane parallelism, per-lane test workers,\n"
+        "and which software tier fits this machine."
     ),
     "discover_objectives": (
-        "Step 4/9 — Objectives & Agent Preferences.\n"
+        "Step 4/10 — Objectives & Agent Preferences.\n"
         "Tell Vanilla who you are, which terminal AI CLI(s) you want to use (Claude, Gemini, or both),\n"
         "your main goals, and what always requires your explicit approval."
     ),
+    "provision_software": (
+        "Step 5/10 — Hardware-Matched Software Provisioning.\n"
+        "Based on your OS, package manager, CPU, GPU/CUDA driver, RAM, and chosen AI CLIs, Vanilla\n"
+        "plans the most reliable versions of any missing tools (Node LTS, Git, gh, uv, Claude Code,\n"
+        "Gemini CLI, and optional GPU embeddings only on capable GPUs). You review and approve before\n"
+        "anything is installed."
+    ),
     "discover_project": (
-        "Step 5/9 — First Project & Project Type.\n"
+        "Step 6/10 — First Project & Project Type.\n"
         "Vanilla inspects your target project and adapts its behavior to the project type:\n"
         "  • greenfield  — small/new: direct file reads, fast iteration\n"
         "  • brownfield  — existing repo with hidden coupling: Librarian Zoom-In + caller/history checks\n"
@@ -55,26 +62,26 @@ STEP_EXPLANATIONS: dict[str, str] = {
         "  • maintenance — bugfix/upkeep: minimal diffs, reproduction test first"
     ),
     "configure_lanes": (
-        "Step 6/9 — Build Lanes.\n"
+        "Step 7/10 — Build Lanes.\n"
         "Lanes are capacity slots named by weight (e.g. primary, secondary, accessory) or custom roles.\n"
         "Each lane has a folder, a queue file, and a default agent/model. You can accept the\n"
         "hardware-recommended lanes or add/remove lanes right now (and anytime later via `vanilla lanes`)."
     ),
     "configure_weekly_routine": (
-        "Step 7/9 — Weekly Routine (Head Librarian & Coordinator Site Check).\n"
+        "Step 8/10 — Weekly Routine (Head Librarian & Coordinator Site Check).\n"
         "Agree on when the weekly routine runs:\n"
         "  • Head Librarian: keeps docs/maps accurate, runs health X-ray, never edits app code.\n"
         "  • Site Check: strictly read-only audit producing a 1-page Executive Brief and next week's plan."
     ),
     "configure_tools_and_rules": (
-        "Step 8/9 — Clock, Calculator, Honesty Rule & Light Metrics.\n"
-        "Vanilla gives your AI CLI a deterministic Clock and Calculator via MCP, gathers light\n"
+        "Step 9/10 — Clock, Calculator, Researcher, Honesty Rule & Light Metrics.\n"
+        "Vanilla gives your AI CLI a deterministic Clock, Calculator, and Researcher via MCP, gathers light\n"
         "metrics to propose workflow improvements over time, and bakes this core instruction into\n"
         "CLAUDE.md and GEMINI.md:\n"
         f'  "{DEFAULT_CORE_INSTRUCTION}"'
     ),
     "review_and_apply": (
-        "Step 9/9 — Review & Apply.\n"
+        "Step 10/10 — Review & Apply.\n"
         "Review every agreed setting before Vanilla writes your config, generated CLAUDE.md/GEMINI.md\n"
         "instructions, MCP snippets, clock hooks, and queue templates."
     ),

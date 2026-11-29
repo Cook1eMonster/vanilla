@@ -39,6 +39,7 @@ from vanilla.config import (
     vanilla_home,
 )
 from vanilla.discovery import discover_environment, discover_hardware, inspect_repository
+from vanilla.installer import HardwareTier, build_install_plan, execute_install_plan
 from vanilla.onboarding.explainer import STEP_EXPLANATIONS, answer_onboarding_question
 from vanilla.onboarding.state import (
     ONBOARDING_STEPS,
@@ -315,6 +316,70 @@ def build_onboarding_graph(
         )
         return {
             "user_profile": profile.model_dump(mode="json"),
+            "current_step": step,
+            "completed_steps": mark_completed(state, step),
+        }
+
+    def provision_software_node(state: OnboardingState) -> OnboardingState:
+        step = "provision_software"
+        if step in (state.get("completed_steps") or []):
+            return state
+        assert_prerequisites(state, step)
+        prompter.show_panel("Step 5/10 — Hardware-Matched Software Provisioning", STEP_EXPLANATIONS[step])
+
+        env = EnvironmentProfile.model_validate(state["environment"])
+        hw = HardwareProfile.model_validate(state["hardware"])
+        user = UserProfile.model_validate(state["user_profile"])
+
+        gpu_opt = False
+        probe_plan = build_install_plan(env, hw, desired_agents=user.enabled_agents)
+        if probe_plan.hardware_tier == HardwareTier.GPU_WORKSTATION:
+            gpu_opt = prompter.ask_confirm(
+                "This machine qualifies as a GPU workstation — include the optional reliable GPU Librarian stack (PyTorch + BGE)?",
+                default=False,
+                step=step,
+            )
+        plan = build_install_plan(
+            env,
+            hw,
+            desired_agents=user.enabled_agents,
+            include_gpu_librarian=gpu_opt,
+        )
+
+        lines = [
+            f"Hardware tier: {plan.hardware_tier.value} | Package manager: {plan.package_manager}"
+            + (f" | CUDA wheel: {plan.cuda_wheel_tag}" if plan.cuda_wheel_tag else ""),
+            "Software plan:",
+        ]
+        for act in plan.actions:
+            status = "OK (installed)" if act.already_installed else f"INSTALL ({act.version_spec})"
+            cmd_str = f"  -> {' '.join(act.command)}" if (not act.already_installed and act.command) else ""
+            lines.append(f"  - {act.component:20s}: {status}{cmd_str}")
+        prompter.show_info("\n".join(lines))
+
+        applied_results: list[dict[str, Any]] = []
+        if plan.pending_actions:
+            run_now = prompter.ask_confirm(
+                f"Install {len(plan.pending_actions)} missing component(s) now? (No = skip for now; run `vanilla setup --apply` later)",
+                default=False,
+                step=step,
+            )
+            if run_now:
+                res = execute_install_plan(plan, dry_run=False)
+                for r in res:
+                    applied_results.append({"component": r.component, "ok": r.ok, "skipped": r.skipped})
+                    if not r.skipped:
+                        mark = "OK" if r.ok else f"FAILED (rc={r.returncode})"
+                        prompter.show_info(f"  [{mark}] {r.component}")
+
+        return {
+            "install_plan": {
+                "hardware_tier": plan.hardware_tier.value,
+                "package_manager": plan.package_manager,
+                "cuda_wheel_tag": plan.cuda_wheel_tag,
+                "pending_count": len(plan.pending_actions),
+                "results": applied_results,
+            },
             "current_step": step,
             "completed_steps": mark_completed(state, step),
         }
@@ -655,6 +720,7 @@ def build_onboarding_graph(
     graph.add_node("discover_environment", discover_environment_node)
     graph.add_node("discover_hardware", discover_hardware_node)
     graph.add_node("discover_objectives", discover_objectives_node)
+    graph.add_node("provision_software", provision_software_node)
     graph.add_node("discover_project", discover_project_node)
     graph.add_node("configure_lanes", configure_lanes_node)
     graph.add_node("configure_weekly_routine", configure_weekly_routine_node)
@@ -669,7 +735,8 @@ def build_onboarding_graph(
     )
     graph.add_edge("discover_environment", "discover_hardware")
     graph.add_edge("discover_hardware", "discover_objectives")
-    graph.add_edge("discover_objectives", "discover_project")
+    graph.add_edge("discover_objectives", "provision_software")
+    graph.add_edge("provision_software", "discover_project")
     graph.add_edge("discover_project", "configure_lanes")
     graph.add_edge("configure_lanes", "configure_weekly_routine")
     graph.add_edge("configure_weekly_routine", "configure_tools_and_rules")
@@ -725,7 +792,7 @@ def run_onboarding(
 
 def format_onboarding_steps_table(completed: list[str] | None = None) -> Table:
     done = set(completed or [])
-    table = Table(title="Vanilla LangGraph Onboarding Sequence (9 Strict Steps)")
+    table = Table(title=f"Vanilla LangGraph Onboarding Sequence ({len(ONBOARDING_STEPS)} Strict Steps)")
     table.add_column("#", justify="right", style="cyan")
     table.add_column("Step", style="bold")
     table.add_column("Status")

@@ -9,6 +9,7 @@ ONBOARDING_STEPS: tuple[str, ...] = (
     "discover_environment",
     "discover_hardware",
     "discover_objectives",
+    "provision_software",
     "discover_project",
     "configure_lanes",
     "configure_weekly_routine",
@@ -24,6 +25,7 @@ class OnboardingState(TypedDict, total=False):
     environment: dict[str, Any]
     hardware: dict[str, Any]
     user_profile: dict[str, Any]
+    install_plan: dict[str, Any]
     project: dict[str, Any]
     repo_inspection: dict[str, Any]
     lanes: list[dict[str, Any]]

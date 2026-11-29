@@ -94,14 +94,14 @@ def test_onboarding_resumes_from_sqlite_checkpoint_without_skipping(tmp_path: Pa
     with pytest.raises(KeyboardInterrupt):
         run_onboarding(home=home, prompter=p1, project_path_default=proj, thread_id="resume-test")
 
-    # Inspect persisted checkpoint: steps 1..4 are saved, step 5 is NOT done yet
+    # Inspect persisted checkpoint: steps 1..5 are saved, step 6 (discover_project) is NOT done yet
     con = sqlite3.connect(str(home / "onboarding.sqlite"))
     try:
         saver = SqliteSaver(con)
         app = build_onboarding_graph(NonInteractivePrompter(), home=home, checkpointer=saver)
         snap = app.get_state({"configurable": {"thread_id": "resume-test"}})
         done_so_far = snap.values.get("completed_steps", [])
-        assert done_so_far == list(ONBOARDING_STEPS[:4])
+        assert done_so_far == list(ONBOARDING_STEPS[:5])
     finally:
         con.close()
 

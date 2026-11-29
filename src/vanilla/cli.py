@@ -23,6 +23,7 @@ from vanilla.config import (
 )
 from vanilla.coordinator import save_coordinator_state, start_coordinator
 from vanilla.discovery import discover_environment, discover_hardware
+from vanilla.installer import build_install_plan, execute_install_plan, merge_mcp_into_settings
 from vanilla.lanes import check_lane_alerts, lane_status, run_lane
 from vanilla.mcp_server import serve_mcp
 from vanilla.metrics import metrics_db_path, scan_claude_project_sessions, summarize_metrics
@@ -139,6 +140,71 @@ def cmd_status() -> None:
             expand=False,
         )
     )
+
+
+@app.command("setup")
+def cmd_setup(
+    apply: bool = typer.Option(False, "--apply", help="Execute pending installations (default is preview/dry-run)."),
+    agents: str = typer.Option(
+        "claude,gemini", "--agents", help="Comma-separated desired AI CLIs (claude, gemini)."
+    ),
+    with_gpu_librarian: bool = typer.Option(
+        False, "--with-gpu-librarian", help="Include pinned CUDA/MPS PyTorch + BGE embeddings on capable GPUs."
+    ),
+    register_mcp: bool = typer.Option(
+        False, "--register-mcp", help="Merge Vanilla MCP stdio entry into ~/.gemini/settings.json."
+    ),
+) -> None:
+    """Discover hardware & OS, plan reliable software versions fitting this machine, and optionally install."""
+    env = discover_environment()
+    hw = discover_hardware()
+    desired = [AgentName(a.strip()) for a in agents.split(",") if a.strip() in ("claude", "gemini")]
+    plan = build_install_plan(
+        env,
+        hw,
+        desired_agents=desired or [AgentName.CLAUDE, AgentName.GEMINI],
+        include_gpu_librarian=with_gpu_librarian,
+    )
+
+    table = Table(
+        title=f"Vanilla Hardware-Matched Setup ({plan.hardware_tier.value} | pkg={plan.package_manager})"
+    )
+    table.add_column("Component", style="bold")
+    table.add_column("Status")
+    table.add_column("Reliable Version")
+    table.add_column("Command")
+    for act in plan.actions:
+        table.add_row(
+            act.component,
+            "[green]installed[/green]" if act.already_installed else "[yellow]to install[/yellow]",
+            act.version_spec,
+            " ".join(act.command) if (not act.already_installed and act.command) else act.notes or "-",
+        )
+    console.print(table)
+
+    if not apply:
+        if plan.pending_actions:
+            console.print("[dim]Preview only. Run `vanilla setup --apply` to install missing components.[/dim]")
+        else:
+            console.print("[green]All planned components are already installed.[/green]")
+    else:
+        results = execute_install_plan(plan, dry_run=False)
+        failed = [r for r in results if not r.ok and not r.skipped]
+        for r in results:
+            if not r.skipped:
+                tag = "[green]OK[/green]" if r.ok else f"[red]FAIL (rc={r.returncode})[/red]"
+                console.print(f"  {tag} {r.component}")
+        if failed:
+            raise typer.Exit(code=1)
+
+    if register_mcp:
+        gemini_settings = Path.home() / ".gemini" / "settings.json"
+        merge_mcp_into_settings(
+            gemini_settings,
+            "vanilla",
+            {"command": "vanilla", "args": ["mcp", "serve", "--transport", "stdio"]},
+        )
+        console.print(f"[green]Registered Vanilla MCP in {gemini_settings}[/green]")
 
 
 @app.command("doctor")
