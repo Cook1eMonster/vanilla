@@ -586,12 +586,18 @@ def build_mcp_server(cfg: VanillaConfig | None = None, home: Path | None = None)
         )
 
     @mcp.tool(
-        description="Scan the project repository for accidentally exposed API keys, private keys, tracked `.env` files, or real personal emails before committing or pushing."
+        description="Scan the project repository for accidentally exposed API keys, hardcoded passwords, private keys, tracked `.env` files, real emails, phone numbers, or medical/personal data before committing or pushing."
     )
-    def safety_check(path: str | None = None, include_pii_warnings: bool = True) -> str:
+    def safety_check(
+        path: str | None = None,
+        include_pii_warnings: bool = True,
+        strict: bool = False,
+    ) -> str:
         t0 = time.monotonic()
         target = Path(path) if path else (Path(config.project.path) if config.project else Path.cwd())
-        res = scan_for_secrets_and_pii(target, include_pii_warnings=include_pii_warnings)
+        res = scan_for_secrets_and_pii(
+            target, include_pii_warnings=include_pii_warnings, strict=strict
+        )
         _track("safety_check", str(target), len(res["findings"]), t0)
         return json.dumps(res, indent=2)
 

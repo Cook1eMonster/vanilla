@@ -30,6 +30,7 @@ from vanilla.lanes import lane_status
 from vanilla.metrics import metrics_db_path, summarize_metrics
 from vanilla.observer import observe_workflow
 from vanilla.researcher import ResearchDomain, SearchProvider, run_research
+from vanilla.safety import scan_for_secrets_and_pii
 from vanilla.tools.clock import clock_now
 from vanilla.tools.librarian import BuiltinLibrarian
 
@@ -306,6 +307,24 @@ def scan_project_vulnerabilities(cfg: VanillaConfig) -> list[str]:
             pass
 
     proj_path = Path(cfg.project.path)
+    if proj_path.is_dir():
+        # Secret & PII Leak Guard (API keys, hardcoded passwords, emails, phones, medical/personal data)
+        leak_res = scan_for_secrets_and_pii(proj_path, include_pii_warnings=True, strict=False)
+        if leak_res["findings"]:
+            findings.append(
+                f"- **Secret & PII Leak Guard:** {leak_res['errors']} error(s), {leak_res['warnings']} warning(s) "
+                f"across {leak_res['scanned_files']} file(s):"
+            )
+            for item in leak_res["findings"][:10]:
+                sev = item["severity"].upper()
+                findings.append(
+                    f"  - **[{sev}]** `{item['rule']}` at `{item['path']}:{item['line']}` — {item['message']}"
+                )
+        else:
+            findings.append(
+                f"- Secret & PII Leak Guard: clean (0 API keys, passwords, emails, or medical/personal data leaks across {leak_res['scanned_files']} file(s))."
+            )
+
     if proj_path.is_dir() and os.environ.get("VANILLA_SKIP_AUDIT") != "1":
         if (proj_path / "package-lock.json").exists() and shutil.which("npm"):
             try:

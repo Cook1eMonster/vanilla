@@ -8,7 +8,7 @@ from pathlib import Path
 
 from vanilla.agents.registry import get_backend
 from vanilla.config import AgentName, ExperienceLevel, LaneConfig, VanillaConfig, vanilla_home
-from vanilla.safety import DO_NO_HARM_RULES
+from vanilla.safety import DO_NO_HARM_RULES, render_git_safety_hook
 from vanilla.tools.clock import render_clock_hook_bash, render_clock_hook_powershell
 
 
@@ -321,16 +321,19 @@ def apply_generated_files(cfg: VanillaConfig, home: Path | None = None) -> list[
     )
     written.extend([ag_md, ag_mcp])
 
-    # 2. Cross-platform clock hooks
+    # 2. Cross-platform clock hooks + Git Secret & PII Leak Guard hook template
     sh_hook = hooks_dir / "local-clock.sh"
     ps_hook = hooks_dir / "local-clock.ps1"
+    safety_hook = hooks_dir / "git-secret-pii-guard.sh"
     sh_hook.write_text(render_clock_hook_bash(), encoding="utf-8")
-    try:
-        sh_hook.chmod(0o755)
-    except OSError:
-        pass
+    safety_hook.write_text(render_git_safety_hook(strict=True), encoding="utf-8")
+    for executable in (sh_hook, safety_hook):
+        try:
+            executable.chmod(0o755)
+        except OSError:
+            pass
     ps_hook.write_text(render_clock_hook_powershell(), encoding="utf-8")
-    written.extend([sh_hook, ps_hook])
+    written.extend([sh_hook, ps_hook, safety_hook])
 
     # 3. Claude UserPromptSubmit hook snippet
     hook_cmd = (

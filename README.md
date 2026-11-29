@@ -100,9 +100,10 @@ vanilla skills search "postgres migrations"
 vanilla context check [--tokens 380000]
 vanilla context rotate studio --goal "..." --next "..."
 
-# Plain-English help, safety leak check, hardware upkeep & mature-project ops autopilot
+# Plain-English help, Secret & PII Leak Guard, hardware upkeep & mature-project ops autopilot
 vanilla explain [term]
-vanilla safety check [path]
+vanilla safety check [path] [--strict]
+vanilla safety install-hook [path]
 vanilla maintain [--apply]
 vanilla ops status
 vanilla ops setup dependabot --apply

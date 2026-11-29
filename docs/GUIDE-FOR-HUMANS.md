@@ -66,7 +66,7 @@ Or during `vanilla onboard`, type **`? what is sentry`** at any prompt.
 ## 3. What Stays Safely in YOUR Hands (and How Vanilla Protects You)
 
 Vanilla's agents handle the technical setup, tests, docs, and maintenance — and follow our [Do No Harm commitment](../ETHICS.md):
-- **Automatic Secret & PII Leak Guard:** Run `vanilla safety check` anytime (and `vanilla go` runs it automatically before starting) so API keys, `.env` files, or real personal/patient emails aren't accidentally pushed to GitHub.
+- **Automatic Secret & PII Leak Guard:** Run `vanilla safety check --strict` anytime, install automatic Git commit/push blocking with `vanilla safety install-hook`, and let `vanilla go` + the weekly `vanilla routine research` scan verify that no API keys, passwords, `.env` files, phone numbers, emails, or real medical/personal data ever reach GitHub.
 - **Private-by-Default GitHub Repos:** Always create new repos with `--private` (`gh repo create my-app --private`) until you explicitly decide to share them.
 - **You always stay in control of:**
   - Buying your domain name & holding your own billing accounts (so you legally own everything)

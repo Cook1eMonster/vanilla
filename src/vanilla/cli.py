@@ -75,7 +75,7 @@ from vanilla.routines import (
     run_weekly_ceo,
     run_weekly_research,
 )
-from vanilla.safety import scan_for_secrets_and_pii
+from vanilla.safety import install_git_safety_hooks, scan_for_secrets_and_pii
 from vanilla.skills_manager import (
     list_builtin_skills,
     render_active_skills_block,
@@ -347,16 +347,21 @@ def cmd_go(
 @safety_app.command("check")
 def cmd_safety_check(
     path: Path | None = typer.Argument(None, help="Folder to scan (defaults to configured project or current directory)."),
-    no_pii: bool = typer.Option(False, "--no-pii", help="Skip soft personal-email warnings (check hard secrets only)."),
+    no_pii: bool = typer.Option(False, "--no-pii", help="Skip personal-email/phone/medical-PII checks (check hard secrets only)."),
+    strict: bool = typer.Option(
+        False,
+        "--strict",
+        help="Treat personal emails, phone numbers, and medical/patient PII warnings as blocking errors (recommended for git hooks).",
+    ),
 ) -> None:
-    """Scan a project for exposed API keys, private keys, tracked `.env` files, and non-synthetic emails."""
+    """Scan a project for exposed API keys, passwords, private keys, `.env` files, emails, phones, and medical/personal data."""
     cfg = load_config()
     target = path or (Path(cfg.project.path) if cfg.project else Path.cwd())
-    res = scan_for_secrets_and_pii(target, include_pii_warnings=not no_pii)
+    res = scan_for_secrets_and_pii(target, include_pii_warnings=not no_pii, strict=strict)
     if not res["findings"]:
         console.print(f"[green]Safety check clean:[/green] 0 leaks found across {res['scanned_files']} file(s) in {res['root']}.")
         return
-    table = Table(title=f"Vanilla Safety Check — {res['root']}")
+    table = Table(title=f"Vanilla Secret & PII Leak Guard — {res['root']}")
     table.add_column("Severity", style="bold")
     table.add_column("Rule")
     table.add_column("Location")
@@ -367,6 +372,24 @@ def cmd_safety_check(
     console.print(table)
     if not res["ok"]:
         raise typer.Exit(code=2)
+
+
+@safety_app.command("install-hook")
+def cmd_safety_install_hook(
+    path: Path | None = typer.Argument(None, help="Git repository path (defaults to configured project or current directory)."),
+    strict: bool = typer.Option(True, "--strict/--no-strict", help="Block commits/pushes on personal emails, phones & medical PII too (default: on)."),
+) -> None:
+    """Install Git `pre-commit` and `pre-push` hooks that automatically block API keys, passwords, emails & medical/personal data."""
+    cfg = load_config()
+    target = path or (Path(cfg.project.path) if cfg.project else Path.cwd())
+    try:
+        hooks = install_git_safety_hooks(target, strict=strict)
+    except FileNotFoundError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print("[green]Installed Secret & PII Leak Guard Git hooks:[/green]")
+    for h in hooks:
+        console.print(f"  - {h}")
 
 
 @skills_app.command("list")
