@@ -23,10 +23,11 @@ src/vanilla/
 ├── accountant.py         Monthly budget, subscriptions, GitHub Actions minutes, token costs, weekly allowances & end-of-month projection
 ├── governance.py         Hardcoded self-audit gap detectors, read-only CEO review (hard-capped at <=2 retours), Coordinator handover & containment caps
 ├── ops.py                Mature-project autopilot (Dependabot, CI, Sentry, Resend, Domain/HTTPS guides) and hardware/software `vanilla maintain` checks
+├── credentials.py        Non-agentic Anthropic & Google auth detection, account guides, and chmod-600 `~/.vanilla/.env` storage
 ├── onboarding/
-│   ├── state.py          OnboardingState TypedDict & strict prerequisite invariant guards (12 ordered steps)
-│   ├── explainer.py      Plain-language step guides, concept glossary & optional Claude/Gemini Q&A
-│   └── graph.py          Compiled 12-node LangGraph StateGraph with SqliteSaver checkpointing
+│   ├── state.py          OnboardingState TypedDict & strict prerequisite invariant guards (2 phases, 14 ordered steps)
+│   ├── explainer.py      Level-adapted step blurbs (`noob`|`normal`|`pro`), plain-English glossary & Phase 2 AI Q&A
+│   └── graph.py          Compiled 14-node 2-phase LangGraph StateGraph with SqliteSaver checkpointing
 ├── lanes.py              Queue parser, cross-platform unattended lane runner (with Claude<->Gemini failover), and read-only lane watcher
 ├── coordinator.py        Interactive Coordinator launcher and <=100-line clock-stamped state file validator
 ├── routines.py           5-step weekly routine (Head Librarian -> Researcher -> Accountant -> CEO -> Site Check) & cron/systemd/Task Scheduler generators
@@ -53,7 +54,7 @@ src/vanilla/
 
 ## Core Design Invariants
 
-1. **No onboarding step can be skipped.** Every LangGraph node verifies all earlier steps are recorded in `completed_steps`, and `validate_all_steps_completed` verifies all 12 steps finished.
+1. **No onboarding step can be skipped.** Every LangGraph node verifies all earlier steps are recorded in `completed_steps`, and `validate_all_steps_completed` verifies all 14 steps finished (Phase 1 Steps 1–3 strictly non-agentic; Phase 2 Steps 4–14 AI-superpowered).
 2. **Measured, never estimated.** Time comes from the host clock; arithmetic comes from the AST calculator; session token usage deduplicates streaming request IDs so numbers are never inflated.
 3. **Read-only means enforced.** Weekly Site Checks run deterministic read-only collectors first and constrain the agent's write permissions to a single brief file.
 4. **Zero-GPU default, GPU optional.** Any developer can run `uv sync && uv run vanilla onboard` without installing PyTorch/CUDA, while users with a dedicated GPU server can point `librarian_mode: external` to `librarian-mcp`.

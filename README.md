@@ -15,7 +15,9 @@ Vanilla wraps your AI coding agents (`claude`, `gemini`, and Antigravity) around
 - **Mature-Project Ops & Hardware Upkeep Autopilot** — `vanilla ops status|setup` lets your agents wire up **Dependabot**, **CI/CD**, **Sentry** (crash radar), **Resend** (app email), and **Domain/DNS/HTTPS** while keeping billing and legal ownership safely in your hands; `vanilla maintain` checks disk, RAM, GPU, Docker leftovers, CLI health, and Librarian shelves in one command.
 - **Plain-English Glossary (`vanilla explain`)** — explains scary terms (`terminal`, `git`, `github`, `pull request`, `ci/cd`, `sentry`, `resend`, `dns`, `mcp`, `openspec`, etc.) in plain English anytime.
 - **Instant Claude ↔ Gemini Switching & Allowance Failover** — switch primary CLI or any lane anytime (`vanilla switch gemini` / `vanilla switch claude`), with optional automatic failover in build lanes when one provider runs out of allowance.
-- **12-Step Non-Skippable LangGraph Onboarding + Plain-Language Concept Guide** — explains unfamiliar concepts on demand (`? what is ci/cd`), discovers OS/environment and full hardware, installs hardware-matched reliable software (including OpenSpec), assists with GitHub account & starter CI/CD setup, estimates initial monthly costs & sets your budget, configures lanes & the 5-step weekly routine, and persists progress in SQLite so no step can ever be skipped.
+- **2-Phase, 14-Step Non-Skippable LangGraph Onboarding (Adaptive: `noob` | `normal` | `pro`)**
+  - **Phase 1 (Steps 1–3, non-agentic questionnaire — zero AI needed):** asks your name/alias, a little about you, age, and dev experience (`noob` | `normal` | `pro` — switchable anytime via `vanilla level`), picks your primary AI (`claude` or `gemini`), and guides you through connecting Anthropic and/or Google credentials (including account creation, or continuing with just one and adding the second later via `vanilla auth`).
+  - **Phase 2 (Steps 4–14, AI-superpowered conversational onboarding):** once connected, unlocks conversational `? <question>` help adapted to your level while discovering OS/hardware, installing reliable software (including OpenSpec), setting up GitHub/CI, lanes, budget/Accountant, 5-step weekly routine, and saving all config & Librarian indexes. Checkpointed in SQLite so no step is ever skipped.
 - **Clock & Calculator MCP Tools** — gives the model exact host time (`clock_now`, `clock_diff`) and a safe AST deterministic calculator (`calculate`) so it never guesses durations, counts, percentages, or token math.
 - **Built-in Honesty & Conciseness Posture** — every generated `CLAUDE.md` and `GEMINI.md` enforces:
   > *"Be very concise, be brutally honest, if you don't know an answer just say so."*
@@ -48,22 +50,27 @@ uv run vanilla status
 
 ---
 
-## The 12-Step LangGraph Onboarding Sequence
+## The 2-Phase, 14-Step LangGraph Onboarding Sequence
 
-Vanilla uses a compiled LangGraph `StateGraph` with SQLite checkpointing (`~/.vanilla/onboarding.sqlite`). Every node enforces prerequisites so **no step can be skipped**; if you exit midway, running `vanilla onboard` again resumes at the exact next step. Type `? <concept or question>` at any prompt for a plain-language glossary hit or live Claude/Gemini explanation.
+Vanilla uses a compiled LangGraph `StateGraph` with SQLite checkpointing (`~/.vanilla/onboarding.sqlite`). Every node enforces prerequisites so **no step can be skipped**; if you exit midway, running `vanilla onboard` again resumes cleanly.
 
-1. **`welcome_and_overview`** — Explains the four pillars (Librarian, Researcher, Accountant, Coordinator), switchable lanes, the 5-step weekly routine, Clock & Calculator, and light metrics.
-2. **`discover_environment`** — Detects OS/WSL, shell, Python, `git`, `gh`, `docker`, `uv`, `node`, `openspec`, `claude`, and `gemini`.
-3. **`discover_hardware`** — Measures CPU model & cores/threads, GPUs & VRAM/driver/power cap, RAM, and disk, then computes safe lane concurrency, per-lane test workers, and hardware tier.
-4. **`discover_objectives`** — Sets your primary CLI (`claude`, `gemini`, or `both`), auto-failover preference, communication style, goals, and approval boundaries.
-5. **`provision_software`** — Plans the most reliable versions of missing software matching your OS package manager and hardware tier (Node LTS, Git, `gh`, `uv`, OpenSpec, `modern-web-guidance`, Claude Code, Gemini CLI, and optional CUDA/MPS GPU embeddings only on capable GPUs), with explicit confirmation before installing.
-6. **`discover_project`** — Inspects your first repository and adapts behavior to its type (`greenfield`, `brownfield`, `growth`, `mature`, `maintenance`).
-7. **`setup_github_and_cicd`** — Checks `gh auth status`, walks through creating a GitHub account & logging in if needed, and offers to generate a stack-matched `.github/workflows/ci.yml` starter pipeline.
-8. **`configure_lanes`** — Reviews hardware-recommended lanes and lets you add or remove lanes interactively.
-9. **`configure_budget_and_accounting`** — Sets currency, monthly budget, fixed subscriptions (Claude, Gemini, etc.), and Actions runner type, then prints an initial monthly cost estimate.
-10. **`configure_weekly_routine`** — Agrees on the schedule and scope for the 5-step weekly chain (Head Librarian → Researcher → Accountant → CEO → Coordinator Site Check) plus optional extra watch topics.
-11. **`configure_tools_and_rules`** — Enables Clock, Calculator, Researcher, Librarian mode, moderate FP & pragmatic DDD, light metrics, and the core honesty/conciseness rule.
-12. **`review_and_apply`** — Summarizes every choice, writes `~/.vanilla/config.yaml`, generates `CLAUDE.md`, `GEMINI.md`, MCP configs, clock hooks, queue templates, and starter `ci.yml`, and builds initial Librarian indexes (project + detected reference shelves such as `web-guidance`).
+**Phase 1 — Non-Agentic Questionnaire (zero AI required):**
+1. **`profile_and_level`** — Name/alias, a little about you, age (optional), and experience level (`noob` | `normal` | `pro`, switchable anytime via `vanilla level`).
+2. **`choose_primary_agent`** — Pick your primary AI (`claude` or `gemini`), whether to connect the second now or later, and auto-failover.
+3. **`connect_credentials`** — Check/connect Anthropic and/or Google credentials (with account-creation steps; continue with just one and add the other later via `vanilla auth`). Unlocks AI superpowers!
+
+**Phase 2 — AI-Superpowered Conversational Onboarding (level-adapted to `noob`/`normal`/`pro`; type `? <question>` anytime):**
+4. **`welcome_and_overview`** — Concise tour of the four pillars + CEO + your first goals & approval boundaries.
+5. **`discover_environment`** — Detects OS/WSL, shell, Python, `git`, `gh`, `docker`, `uv`, `node`, `openspec`, `claude`, and `gemini`.
+6. **`discover_hardware`** — Measures CPU, GPUs/VRAM/driver, RAM, and disk → safe parallel lanes, test workers, and hardware tier.
+7. **`provision_software`** — Plans reliable versions of missing software (including OpenSpec & selected AI CLIs) with explicit confirmation before installing.
+8. **`discover_project`** — Inspects your first project and adapts behavior to its type (`greenfield`, `brownfield`, `growth`, `mature`, `maintenance`).
+9. **`setup_github_and_cicd`** — Checks `gh auth status`, guides GitHub sign-in if needed, and offers a stack-matched `.github/workflows/ci.yml`.
+10. **`configure_lanes`** — Reviews hardware-recommended lanes and lets you add or remove lanes interactively.
+11. **`configure_budget_and_accounting`** — Sets currency, monthly budget, subscriptions, and Actions runner type with an immediate cost estimate.
+12. **`configure_weekly_routine`** — Schedules the 5-step weekly chain (Librarian → Researcher → Accountant → CEO → Coordinator) + optional extra watch topics.
+13. **`configure_tools_and_rules`** — Confirms Clock, Calculator, Researcher, Librarian mode, moderate FP/DDD, OpenSpec, PR simplify→review gate, and honesty rule.
+14. **`review_and_apply`** — Summarizes every choice, saves `~/.vanilla/config.yaml`, generates `CLAUDE.md`, `GEMINI.md`, `ANTIGRAVITY.md`, MCP configs, hooks, queues & CI, and indexes Librarian + reference shelves (`web-guidance`).
 
 ---
 
@@ -78,8 +85,10 @@ vanilla ops setup dependabot --apply
 vanilla ops setup ci --apply
 vanilla ops setup sentry|resend|domain
 
-# Onboarding, hardware-matched setup, switching & health
+# Onboarding, level switching, credentials, setup & health
 vanilla onboard [--reset] [--yes] [--project PATH]
+vanilla level noob|normal|pro
+vanilla auth [claude|gemini] [--api-key KEY]
 vanilla setup [--apply] [--agents claude,gemini] [--with-gpu-librarian] [--register-mcp]
 vanilla switch gemini [--lane primary] [--all-lanes] [--auto-failover]
 vanilla switch claude

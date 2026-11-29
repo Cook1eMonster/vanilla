@@ -32,7 +32,7 @@ Or during `vanilla onboard`, type **`? what is sentry`** at any prompt.
    uv sync
    uv run vanilla onboard
    ```
-   Onboarding walks through **12 unskippable steps**: it inspects your computer's hardware, installs the reliable versions of any missing tools (Git, GitHub CLI, Node, OpenSpec, Claude/Gemini CLIs), helps you sign into GitHub, sets your monthly budget, and explains every concept in plain English as you go.
+   Onboarding walks through **14 unskippable steps in two phases**: first a quick 3-step non-agentic form (your name, age, `noob`/`normal`/`pro` level — switchable anytime with `vanilla level`, primary AI choice, and Anthropic/Google sign-in where 1 provider is enough to start), then AI superpowers unlock for the remaining 11 conversational steps (hardware check, reliable tool installs, GitHub, lanes, budget, and weekly autopilot).
 
 2. **Work with your AI factory:**
    - Talk to your **Coordinator** (`vanilla coordinator start`) in plain language — describe what you want built, and it breaks the work into small, safe pieces (20%–40% context window each).

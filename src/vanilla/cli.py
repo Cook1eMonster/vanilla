@@ -22,6 +22,7 @@ from vanilla.accountant import (
 from vanilla.agents.registry import detect_installed_agents, get_backend
 from vanilla.config import (
     AgentName,
+    ExperienceLevel,
     LaneConfig,
     SubscriptionEntry,
     load_config,
@@ -29,6 +30,7 @@ from vanilla.config import (
     vanilla_home,
 )
 from vanilla.coordinator import save_coordinator_state, start_coordinator
+from vanilla.credentials import credential_guide, detect_provider_credentials, save_api_key
 from vanilla.discovery import discover_environment, discover_hardware
 from vanilla.installer import build_install_plan, execute_install_plan, merge_mcp_into_settings
 from vanilla.lanes import check_lane_alerts, lane_status, run_lane
@@ -352,6 +354,68 @@ def cmd_research(
     )
     console.print(res["brief_markdown"])
     console.print(f"[dim]Saved brief: {res['saved_path']}[/dim]")
+
+
+@app.command("level")
+def cmd_level(
+    level: ExperienceLevel | None = typer.Argument(
+        None, help="Set conversational & onboarding level: noob | normal | pro (omit to view current)."
+    ),
+) -> None:
+    """View or switch your experience level (noob | normal | pro) anytime — never locked in."""
+    cfg = load_config()
+    if level is None:
+        console.print(f"Current experience level: [bold cyan]{cfg.user.experience_level.value}[/bold cyan]")
+        return
+    cfg.user.experience_level = level
+    cfg.user.plain_language = level != ExperienceLevel.PRO
+    save_config(cfg)
+    apply_generated_files(cfg)
+    console.print(
+        f"[green]Experience level switched to '{level.value}'[/green] — updated CLAUDE.md, GEMINI.md, and ANTIGRAVITY.md."
+    )
+
+
+@app.command("auth")
+def cmd_auth(
+    provider: AgentName | None = typer.Argument(
+        None, help="Optional provider to connect/update: claude or gemini (omit to check status)."
+    ),
+    api_key: str | None = typer.Option(
+        None, "--api-key", help="Save an API key privately into ~/.vanilla/.env (never in Git)."
+    ),
+) -> None:
+    """Check Anthropic (Claude) & Google (Gemini) credentials, or connect a second provider anytime."""
+    cfg = load_config()
+    if provider and api_key:
+        env_path = save_api_key(provider, api_key)
+        if provider not in cfg.user.enabled_agents:
+            cfg.user.enabled_agents.append(provider)
+            save_config(cfg)
+        console.print(f"[green]Saved {provider.value} API key privately in {env_path}.[/green]")
+        return
+
+    targets = [provider] if provider else [AgentName.CLAUDE, AgentName.GEMINI]
+    table = Table(title="AI Provider Credentials")
+    table.add_column("Provider", style="bold cyan")
+    table.add_column("Status")
+    table.add_column("Details")
+    for p in targets:
+        st = detect_provider_credentials(p)
+        badge = "[green]CONNECTED[/green]" if st.connected else "[yellow]NOT CONNECTED[/yellow]"
+        table.add_row(p.value, badge, st.detail)
+    console.print(table)
+
+    for p in targets:
+        st = detect_provider_credentials(p)
+        if not st.connected:
+            console.print(
+                Panel(
+                    credential_guide(p, cfg.user.experience_level),
+                    title=f"[yellow]How to connect {p.value.title()}[/yellow]",
+                    expand=False,
+                )
+            )
 
 
 @app.command("explain")

@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from vanilla.agents.registry import ask_llm
-from vanilla.config import DEFAULT_CORE_INSTRUCTION, AgentName
+from vanilla.config import DEFAULT_CORE_INSTRUCTION, AgentName, ExperienceLevel
 
 CONCEPT_GLOSSARY: dict[str, str] = {
     "terminal": (
@@ -207,25 +207,142 @@ def lookup_concept(question: str) -> str | None:
     return None
 
 
+def step_blurb(step_name: str, level: ExperienceLevel | str = ExperienceLevel.NORMAL) -> str:
+    """Return a concise, Swiss-clock step explanation adapted to noob | normal | pro."""
+    lvl = ExperienceLevel(level) if isinstance(level, str) else level
+    by_level: dict[str, dict[ExperienceLevel, str]] = {
+        "profile_and_level": {
+            ExperienceLevel.NOOB: (
+                "Welcome! First, tell me a tiny bit about yourself.\n"
+                "Pick `noob`, `normal`, or `pro` — I'll match my language to you, and you can switch anytime."
+            ),
+            ExperienceLevel.NORMAL: (
+                "Welcome to Vanilla. Tell me who you are and pick your experience level (`noob` | `normal` | `pro`).\n"
+                "You can switch levels anytime later with `vanilla level`."
+            ),
+            ExperienceLevel.PRO: "Profile & verbosity level (`noob` | `normal` | `pro`, switchable via `vanilla level`).",
+        },
+        "choose_primary_agent": {
+            ExperienceLevel.NOOB: (
+                "Pick your main AI teammate: **Claude** (Anthropic) or **Gemini** (Google).\n"
+                "You can start with just one and add the other later."
+            ),
+            ExperienceLevel.NORMAL: (
+                "Choose your primary AI CLI (`claude` or `gemini`).\n"
+                "Enabling both unlocks instant switching and automatic failover if one hits a usage cap."
+            ),
+            ExperienceLevel.PRO: "Select primary CLI (`claude` | `gemini`), secondary setup (now/later), and auto-failover.",
+        },
+        "connect_credentials": {
+            ExperienceLevel.NOOB: (
+                "Let's plug in your AI account so Vanilla wakes up with AI superpowers.\n"
+                "No account yet? I'll show you the exact link. You only need ONE connected to continue."
+            ),
+            ExperienceLevel.NORMAL: (
+                "Connect Anthropic (Claude) and/or Google (Gemini) credentials.\n"
+                "Keys are stored only in `~/.vanilla/.env` (never in Git). One connected provider is enough to continue."
+            ),
+            ExperienceLevel.PRO: "Auth check (`~/.claude`, `~/.gemini`, env, or `~/.vanilla/.env`). One provider unlocks Phase 2.",
+        },
+        "welcome_and_overview": {
+            ExperienceLevel.NOOB: (
+                "AI superpower unlocked! Here is your tiny team inside Vanilla:\n"
+                "  • Librarian: remembers where every file is\n"
+                "  • Researcher: looks up answers on Google/PubMed/forums instead of guessing\n"
+                "  • Accountant: watches your budget so there are no surprise bills\n"
+                "  • CEO & Coordinator: plan the work in small, safe pieces\n"
+                "Tip: type `? <anything>` at any step to ask me a question."
+            ),
+            ExperienceLevel.NORMAL: (
+                "AI connected! Vanilla gives you 4 pillars + a bounded CEO:\n"
+                "  • Librarian (code search + shelves) • Researcher (web/domain portals)\n"
+                "  • Accountant (budget, Actions min, tokens) • CEO (<=2 retours) → Coordinator (20–40% lane jobs)\n"
+                "Type `? <question>` at any step to ask conversationally."
+            ),
+            ExperienceLevel.PRO: (
+                "Phase 2 (AI-assisted). Pillars: Librarian (FTS5 + shelves), Researcher (bounded 1–3 rounds), "
+                "Accountant (SQLite ledger), CEO (MAX_CEO_RETOURS=2), Coordinator (20–40% context). `? <q>` anytime."
+            ),
+        },
+        "discover_environment": {
+            ExperienceLevel.NOOB: "Checking what's already installed on your computer (read-only — nothing changes yet).",
+            ExperienceLevel.NORMAL: "Scanning OS, shell, Python, Git, GitHub CLI, Docker, Node, OpenSpec, and AI CLIs (read-only).",
+            ExperienceLevel.PRO: "Environment probe (OS/WSL, git, gh, docker, uv, node, openspec, claude, gemini).",
+        },
+        "discover_hardware": {
+            ExperienceLevel.NOOB: "Measuring your computer's speed (CPU, memory, disk, graphics card) so Vanilla never slows it down.",
+            ExperienceLevel.NORMAL: "Measuring CPU, GPU/VRAM, RAM, and disk to calculate safe parallel lanes and hardware tier.",
+            ExperienceLevel.PRO: "Hardware probe -> lane concurrency, test workers, and tier (`gpu-workstation`|`mid-machine`|`light-laptop`).",
+        },
+        "provision_software": {
+            ExperienceLevel.NOOB: "Showing the reliable tools missing on this computer. Nothing is installed unless you say yes.",
+            ExperienceLevel.NORMAL: "Hardware-matched install plan for missing tools (including OpenSpec & selected AI CLIs). You approve first.",
+            ExperienceLevel.PRO: "Pinned OS/hardware install plan (`openspec`, CLIs, optional CUDA/MPS). Opt-in apply.",
+        },
+        "discover_project": {
+            ExperienceLevel.NOOB: "Pick the folder of the app you want to build (brand-new or existing) so Vanilla adjusts how careful it is.",
+            ExperienceLevel.NORMAL: "Inspect your first project folder and choose its posture (`greenfield`/`brownfield`/`growth`/`mature`/`maintenance`).",
+            ExperienceLevel.PRO: "Target repo path, stack scan, base/release branches, and stage preset.",
+        },
+        "setup_github_and_cicd": {
+            ExperienceLevel.NOOB: "GitHub backs up your app in the cloud, and CI automatically checks every change for bugs.",
+            ExperienceLevel.NORMAL: "Verify `gh` sign-in (with account setup steps if needed) and optionally generate `.github/workflows/ci.yml`.",
+            ExperienceLevel.PRO: "GitHub auth status & optional starter `.github/workflows/ci.yml`.",
+        },
+        "configure_lanes": {
+            ExperienceLevel.NOOB: "Lanes are assembly lines where your AI builds one task at a time. Accept the defaults or add/remove any.",
+            ExperienceLevel.NORMAL: "Configure parallel build lanes (accept hardware defaults, or add/remove lanes anytime).",
+            ExperienceLevel.PRO: "Configure build-lane slots (`primary`/`secondary`/`accessory`/`custom`).",
+        },
+        "configure_budget_and_accounting": {
+            ExperienceLevel.NOOB: "Set your monthly spending limit so the Accountant warns you before costs grow.",
+            ExperienceLevel.NORMAL: "Set currency, monthly budget, subscriptions, and Actions runner type for an instant cost estimate.",
+            ExperienceLevel.PRO: "Accountant config: currency, monthly budget, fixed subs, hosted vs self-hosted Actions.",
+        },
+        "configure_weekly_routine": {
+            ExperienceLevel.NOOB: "Pick one day & time each week for your AI team to tidy docs, check security, check costs, and hand you a 1-page summary.",
+            ExperienceLevel.NORMAL: "Schedule the 5-step weekly routine: Librarian → Researcher → Accountant → CEO (<=2 retours) → Coordinator.",
+            ExperienceLevel.PRO: "Weekly 5-step cron schedule (Librarian -> Researcher -> Accountant -> CEO -> Site Check).",
+        },
+        "configure_tools_and_rules": {
+            ExperienceLevel.NOOB: f'Confirm your AI\'s tools (Clock, Calculator, Researcher) and honesty rule: "{DEFAULT_CORE_INSTRUCTION}"',
+            ExperienceLevel.NORMAL: f'Confirm Clock, Calculator, Researcher, Librarian shelves, moderate FP/DDD, and: "{DEFAULT_CORE_INSTRUCTION}"',
+            ExperienceLevel.PRO: "Configure MCP tools, Librarian mode, FP/DDD, OpenSpec, PR simplify->review gate, and metrics.",
+        },
+        "review_and_apply": {
+            ExperienceLevel.NOOB: "Quick final check! Say yes and I'll save everything and get your AI factory ready.",
+            ExperienceLevel.NORMAL: "Review every agreed setting, then save config and generate `CLAUDE.md`, `GEMINI.md`, `ANTIGRAVITY.md`, MCP & hooks.",
+            ExperienceLevel.PRO: "Review & write `~/.vanilla/config.yaml`, generated agent instructions/MCP/hooks, and initial indexes.",
+        },
+    }
+    if step_name in by_level:
+        return by_level[step_name][lvl]
+    return STEP_EXPLANATIONS.get(step_name, "")
+
+
 def answer_onboarding_question(
     step_name: str,
     question: str,
     *,
     preferred_agent: AgentName = AgentName.CLAUDE,
+    level: ExperienceLevel = ExperienceLevel.NORMAL,
     allow_llm: bool = True,
     cwd: Path | None = None,
 ) -> str:
-    """Answer a user's question during onboarding concisely and honestly."""
-    context = STEP_EXPLANATIONS.get(step_name, "")
+    """Answer a user's question during onboarding adapted to noob | normal | pro."""
+    context = step_blurb(step_name, level)
     glossary_hit = lookup_concept(question)
+    tone_map = {
+        ExperienceLevel.NOOB: "Explain like talking to a smart 9-year-old or busy non-programmer: zero jargon, simple everyday analogy, max 3 short sentences.",
+        ExperienceLevel.NORMAL: "Explain in clear, concise plain English (max 4 short sentences).",
+        ExperienceLevel.PRO: "Answer tersely for a senior developer (max 2–3 dense sentences).",
+    }
     prompt = (
         f"{DEFAULT_CORE_INSTRUCTION}\n"
-        "You are guiding a user (who may be unfamiliar with developer terms) through Vanilla, "
-        "an AI factory harness for Claude Code and Gemini CLI.\n"
-        f"Current onboarding step: {step_name}\n"
+        f"{tone_map[level]}\n"
+        f"Current Vanilla onboarding step: {step_name}\n"
         f"Step context:\n{context}\n\n"
         f"User question: {question}\n"
-        "Explain in plain, friendly language in at most 5 sentences."
     )
     if allow_llm:
         ans, source = ask_llm(prompt, preferred_agent=preferred_agent, cwd=cwd)

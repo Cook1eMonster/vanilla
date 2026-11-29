@@ -1,15 +1,22 @@
-"""LangGraph-powered strict 9-step onboarding state machine.
+"""Two-phase LangGraph onboarding state machine (14 strict, non-skippable steps).
 
-Guarantees NO step is skipped:
-- Every node asserts all preceding steps exist in `completed_steps`.
-- SqliteSaver persists state after every node so an interrupted run resumes at the exact next step.
-- Works interactively in the terminal (with live `? <question>` Q&A via Claude/Gemini),
-  non-interactively with `--yes`, or deterministically in unit tests via `ScriptedPrompter`.
+Phase 1 (Steps 1-3 — strictly NON-AGENTIC questionnaire, zero LLM calls):
+  1. profile_and_level       — Name/alias, about you, age, experience level (noob | normal | pro)
+  2. choose_primary_agent    — Primary agent (claude | gemini), second agent now/later, auto-failover
+  3. connect_credentials     — Guided Anthropic/Google login or API key (continue with 1, add 2nd later)
+
+Phase 2 (Steps 4-14 — AI-SUPERPOWERED conversational onboarding, level-adapted to noob/normal/pro):
+  4. welcome_and_overview    -> 14. review_and_apply
+
+Every node enforces prerequisites via `assert_prerequisites` and persists checkpoints in SQLite
+(`~/.vanilla/onboarding.sqlite`) so no step can ever be skipped.
 """
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import subprocess
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -25,6 +32,7 @@ from vanilla.config import (
     AccountantConfig,
     AgentName,
     EnvironmentProfile,
+    ExperienceLevel,
     HardwareProfile,
     LaneConfig,
     MetricsConfig,
@@ -40,11 +48,13 @@ from vanilla.config import (
     save_config,
     vanilla_home,
 )
+from vanilla.credentials import credential_guide, detect_provider_credentials, save_api_key
 from vanilla.discovery import discover_environment, discover_hardware, inspect_repository
 from vanilla.installer import HardwareTier, build_install_plan, execute_install_plan
-from vanilla.onboarding.explainer import STEP_EXPLANATIONS, answer_onboarding_question
+from vanilla.onboarding.explainer import answer_onboarding_question, step_blurb
 from vanilla.onboarding.state import (
     ONBOARDING_STEPS,
+    PHASE1_NON_AGENTIC_STEPS,
     OnboardingState,
     assert_prerequisites,
     mark_completed,
@@ -57,24 +67,31 @@ from vanilla.tools.librarian import BuiltinLibrarian
 class Prompter(Protocol):
     def show_panel(self, title: str, body: str) -> None: ...
     def show_info(self, text: str) -> None: ...
-    def ask_text(self, label: str, default: str = "", *, step: str = "") -> str: ...
+    def ask_text(self, label: str, default: str = "", *, step: str = "", secret: bool = False) -> str: ...
     def ask_choice(self, label: str, choices: list[str], default: str, *, step: str = "") -> str: ...
     def ask_confirm(self, label: str, default: bool = True, *, step: str = "") -> bool: ...
 
 
 class RichTerminalPrompter:
-    """Interactive terminal prompter supporting `? <question>` Q&A at any step."""
+    """Interactive terminal prompter.
+
+    Phase 1 (Steps 1-3) is strictly non-agentic (uses offline glossary only for `?`).
+    Phase 2 (Steps 4-14) unlocks live conversational Q&A via the user's connected AI.
+    """
 
     def __init__(
         self,
         console: Console | None = None,
         *,
         preferred_agent: AgentName = AgentName.CLAUDE,
+        experience_level: ExperienceLevel = ExperienceLevel.NORMAL,
         allow_llm_qa: bool = True,
     ):
         self.console = console or Console()
         self.preferred_agent = preferred_agent
+        self.experience_level = experience_level
         self.allow_llm_qa = allow_llm_qa
+        self.ai_unlocked = False
 
     def show_panel(self, title: str, body: str) -> None:
         self.console.print(Panel(body, title=f"[bold cyan]{title}[/bold cyan]", expand=False))
@@ -85,18 +102,24 @@ class RichTerminalPrompter:
     def _maybe_answer_question(self, raw: str, step: str) -> bool:
         stripped = raw.strip()
         if stripped.startswith("?"):
-            q = stripped[1:].strip() or "Explain this step in plain language."
+            q = stripped[1:].strip() or "Explain this step simply."
+            use_ai = self.allow_llm_qa and self.ai_unlocked and (step not in PHASE1_NON_AGENTIC_STEPS)
             ans = answer_onboarding_question(
-                step, q, preferred_agent=self.preferred_agent, allow_llm=self.allow_llm_qa
+                step,
+                q,
+                preferred_agent=self.preferred_agent,
+                level=self.experience_level,
+                allow_llm=use_ai,
             )
             self.console.print(Panel(ans, title="[yellow]Answer[/yellow]", expand=False))
             return True
         return False
 
-    def ask_text(self, label: str, default: str = "", *, step: str = "") -> str:
+    def ask_text(self, label: str, default: str = "", *, step: str = "", secret: bool = False) -> str:
+        hint = " [dim](? to ask)[/dim]" if not secret else ""
         while True:
-            val = Prompt.ask(f"{label} [dim](type '? <question>' to ask)[/dim]", default=default)
-            if self._maybe_answer_question(val, step):
+            val = Prompt.ask(f"{label}{hint}", default=default, password=secret)
+            if not secret and self._maybe_answer_question(val, step):
                 continue
             return val.strip()
 
@@ -115,7 +138,7 @@ class RichTerminalPrompter:
 
 
 class NonInteractivePrompter:
-    """Accepts every computed default automatically while still traversing all 9 graph nodes."""
+    """Accepts computed defaults automatically while strictly executing all 14 graph nodes."""
 
     def __init__(self, overrides: dict[str, Any] | None = None):
         self.overrides = overrides or {}
@@ -127,7 +150,7 @@ class NonInteractivePrompter:
     def show_info(self, text: str) -> None:
         self.messages.append(text)
 
-    def ask_text(self, label: str, default: str = "", *, step: str = "") -> str:
+    def ask_text(self, label: str, default: str = "", *, step: str = "", secret: bool = False) -> str:
         return str(self.overrides.get(label, default))
 
     def ask_choice(self, label: str, choices: list[str], default: str, *, step: str = "") -> str:
@@ -139,8 +162,15 @@ class NonInteractivePrompter:
         return bool(val)
 
 
+def _level_of(state: OnboardingState) -> ExperienceLevel:
+    raw = (state.get("user_profile") or {}).get("experience_level", "normal")
+    try:
+        return ExperienceLevel(raw)
+    except ValueError:
+        return ExperienceLevel.NORMAL
+
+
 def _default_lanes(project_path: Path, hw: HardwareProfile, agent: AgentName) -> list[LaneConfig]:
-    """Generate hardware-appropriate default capacity lanes."""
     base_slots: list[tuple[str, str, str, str]] = [
         ("primary", "primary", "docs/build-queue-primary.md", "Heaviest, highest-risk work"),
         ("secondary", "secondary", "docs/build-queue-secondary.md", "Medium features & refactors"),
@@ -172,19 +202,196 @@ def build_onboarding_graph(
     checkpointer: Any | None = None,
     project_path_default: Path | None = None,
 ) -> Any:
-    """Build and compile the strict 9-step LangGraph onboarding workflow."""
+    """Build and compile Vanilla's 2-phase, 14-step non-skippable LangGraph workflow."""
     resolved_home = home or vanilla_home()
 
-    def welcome_and_overview(state: OnboardingState) -> OnboardingState:
+    # =========================================================================
+    # PHASE 1 (Steps 1-3): NON-AGENTIC QUESTIONNAIRE — ZERO LLM CALLS
+    # =========================================================================
+
+    def profile_and_level_node(state: OnboardingState) -> OnboardingState:
+        step = "profile_and_level"
+        if step in (state.get("completed_steps") or []):
+            return state
+        assert_prerequisites(state, step)
+        prompter.show_panel("Step 1/14 [Setup] — About You", step_blurb(step, ExperienceLevel.NOOB))
+
+        name = prompter.ask_text("Your name or alias", default="", step=step)
+        about = prompter.ask_text(
+            "A little about you (e.g. doctor, student, founder, hobbyist)", default="", step=step
+        )
+        age_raw = prompter.ask_text("Your age (optional — press Enter to skip)", default="", step=step)
+        age: int | None = int(age_raw) if age_raw.isdigit() and 5 <= int(age_raw) <= 120 else None
+        level_str = prompter.ask_choice(
+            "Your software dev experience (switchable anytime via `vanilla level`)",
+            ["noob", "normal", "pro"],
+            default="normal",
+            step=step,
+        )
+        level = ExperienceLevel(level_str)
+        if isinstance(prompter, RichTerminalPrompter):
+            prompter.experience_level = level
+
+        profile = UserProfile(
+            owner_name=name,
+            about=about,
+            age=age,
+            experience_level=level,
+            plain_language=(level != ExperienceLevel.PRO),
+        )
+        return {
+            "ai_unlocked": False,
+            "user_profile": profile.model_dump(mode="json"),
+            "current_step": step,
+            "completed_steps": mark_completed(state, step),
+        }
+
+    def choose_primary_agent_node(state: OnboardingState) -> OnboardingState:
+        step = "choose_primary_agent"
+        if step in (state.get("completed_steps") or []):
+            return state
+        assert_prerequisites(state, step)
+        level = _level_of(state)
+        prompter.show_panel("Step 2/14 [Setup] — Choose Primary AI", step_blurb(step, level))
+
+        primary_str = prompter.ask_choice(
+            "Primary AI agent", ["claude", "gemini"], default="claude", step=step
+        )
+        primary = AgentName(primary_str)
+        secondary = AgentName.GEMINI if primary == AgentName.CLAUDE else AgentName.CLAUDE
+
+        setup_second = prompter.ask_confirm(
+            f"Also connect {secondary.value.title()} now (for instant switching / failover)? (No = add later)",
+            default=False,
+            step=step,
+        )
+        enabled = [primary, secondary] if setup_second else [primary]
+        auto_failover = (
+            prompter.ask_confirm(
+                "Auto-switch lanes to the second AI if the first hits a usage limit?",
+                default=True,
+                step=step,
+            )
+            if setup_second
+            else True
+        )
+
+        profile = UserProfile.model_validate(state["user_profile"])
+        profile.primary_agent = primary
+        profile.enabled_agents = enabled
+        profile.auto_failover = auto_failover
+
+        if isinstance(prompter, RichTerminalPrompter):
+            prompter.preferred_agent = primary
+
+        return {
+            "user_profile": profile.model_dump(mode="json"),
+            "current_step": step,
+            "completed_steps": mark_completed(state, step),
+        }
+
+    def connect_credentials_node(state: OnboardingState) -> OnboardingState:
+        step = "connect_credentials"
+        if step in (state.get("completed_steps") or []):
+            return state
+        assert_prerequisites(state, step)
+        level = _level_of(state)
+        profile = UserProfile.model_validate(state["user_profile"])
+        prompter.show_panel("Step 3/14 [Setup] — Connect AI Credentials", step_blurb(step, level))
+
+        cred_summary: dict[str, dict[str, Any]] = {}
+        connected_any = False
+
+        for provider in profile.enabled_agents:
+            st = detect_provider_credentials(provider, home=resolved_home)
+            if st.connected:
+                prompter.show_info(f"  [OK] {provider.value.title()}: {st.detail}")
+                connected_any = True
+                cred_summary[provider.value] = {"connected": True, "method": st.method}
+                continue
+
+            prompter.show_info(f"\n{provider.value.title()} is not connected yet.\n{credential_guide(provider, level)}")
+            choice = prompter.ask_choice(
+                f"{provider.value.title()} setup",
+                ["paste-key", "already-signed-in", "later"],
+                default="later",
+                step=step,
+            )
+            if choice == "paste-key":
+                key = prompter.ask_text(
+                    f"Paste your {provider.value.title()} API key (stored only in ~/.vanilla/.env)",
+                    default="",
+                    step=step,
+                    secret=True,
+                )
+                if key:
+                    save_api_key(provider, key, home=resolved_home)
+                    prompter.show_info(f"  [OK] {provider.value.title()} API key saved privately.")
+                    connected_any = True
+                    cred_summary[provider.value] = {"connected": True, "method": "api_key"}
+                else:
+                    cred_summary[provider.value] = {"connected": False, "method": "skipped"}
+            elif choice == "already-signed-in":
+                recheck = detect_provider_credentials(provider, home=resolved_home)
+                connected_any = connected_any or recheck.connected
+                cred_summary[provider.value] = {
+                    "connected": recheck.connected,
+                    "method": recheck.method,
+                }
+            else:
+                prompter.show_info(
+                    f"  [LATER] You can connect {provider.value.title()} anytime with `vanilla auth`."
+                )
+                cred_summary[provider.value] = {"connected": False, "method": "later"}
+
+        if isinstance(prompter, RichTerminalPrompter):
+            prompter.ai_unlocked = connected_any
+
+        if connected_any:
+            prompter.show_info("AI superpower unlocked! Switching to conversational onboarding.")
+        else:
+            prompter.show_info("Continuing in offline questionnaire mode (connect an AI anytime via `vanilla auth`).")
+
+        return {
+            "ai_unlocked": connected_any,
+            "credentials": cred_summary,
+            "current_step": step,
+            "completed_steps": mark_completed(state, step),
+        }
+
+    # =========================================================================
+    # PHASE 2 (Steps 4-14): AI-SUPERPOWERED CONVERSATIONAL ONBOARDING
+    # =========================================================================
+
+    def welcome_and_overview_node(state: OnboardingState) -> OnboardingState:
         step = "welcome_and_overview"
         if step in (state.get("completed_steps") or []):
             return state
         assert_prerequisites(state, step)
-        prompter.show_panel("Step 1/9 — How Vanilla Works", STEP_EXPLANATIONS[step])
-        ack = prompter.ask_confirm("Ready to start environment & hardware discovery?", default=True, step=step)
+        level = _level_of(state)
+        profile = UserProfile.model_validate(state["user_profile"])
+        greeting = f"Hi {profile.owner_name}! " if profile.owner_name else ""
+        prompter.show_panel(
+            f"Step 4/14 — How Vanilla Works ({level.value} mode)",
+            greeting + step_blurb(step, level),
+        )
+        raw_obj = prompter.ask_text(
+            "What do you want to build or achieve first? (comma-separated)",
+            default="build reliable software, keep docs clean, avoid bugs",
+            step=step,
+        )
+        autonomy = prompter.ask_text(
+            "What should always wait for your explicit OK?",
+            default="releases, deleting data, spending money, buying domains",
+            step=step,
+        )
+        profile.objectives = [o.strip() for o in raw_obj.split(",") if o.strip()]
+        profile.autonomy_notes = autonomy
+        ack = prompter.ask_confirm("Ready to scan your computer?", default=True, step=step)
         if not ack:
             return {"aborted": True, "current_step": step}
         return {
+            "user_profile": profile.model_dump(mode="json"),
             "overview_acknowledged": True,
             "current_step": step,
             "completed_steps": mark_completed(state, step),
@@ -195,17 +402,17 @@ def build_onboarding_graph(
         if step in (state.get("completed_steps") or []):
             return state
         assert_prerequisites(state, step)
-        prompter.show_panel("Step 2/9 — Environment Discovery", STEP_EXPLANATIONS[step])
+        level = _level_of(state)
+        prompter.show_panel("Step 5/14 — Environment Discovery", step_blurb(step, level))
         env = discover_environment()
         lines = [
             f"OS: {env.os_name} {env.os_release}" + (" (WSL)" if env.is_wsl else ""),
-            f"Host: {env.hostname} | Shell: {env.shell} | Python: {env.python_version}",
-            "Detected tools:",
+            f"Shell: {env.shell} | Python: {env.python_version}",
+            "Tools: "
+            + ", ".join(
+                f"{k}={'OK' if v.installed else 'missing'}" for k, v in env.tools.items()
+            ),
         ]
-        for tool_name, avail in env.tools.items():
-            mark = "OK" if avail.installed else "missing"
-            ver = f" ({avail.version})" if avail.version else ""
-            lines.append(f"  - {tool_name:8s}: {mark}{ver}")
         prompter.show_info("\n".join(lines))
         return {
             "environment": env.model_dump(mode="json"),
@@ -218,106 +425,24 @@ def build_onboarding_graph(
         if step in (state.get("completed_steps") or []):
             return state
         assert_prerequisites(state, step)
-        prompter.show_panel("Step 3/9 — Full Hardware Discovery", STEP_EXPLANATIONS[step])
+        level = _level_of(state)
+        prompter.show_panel("Step 6/14 — Hardware Discovery", step_blurb(step, level))
         hw = discover_hardware(project_path_default or Path.cwd())
-        gpu_lines = (
-            [
-                f"  - {g.name} ({g.vendor}"
-                + (f", {g.vram_mb} MB VRAM" if g.vram_mb else "")
-                + (f", cap {g.power_limit_w} W" if g.power_limit_w else "")
-                + ")"
-                for g in hw.gpus
-            ]
+        gpu_txt = (
+            ", ".join(
+                f"{g.name}" + (f" ({g.vram_mb} MB)" if g.vram_mb else "") for g in hw.gpus
+            )
             if hw.gpus
-            else ["  - None detected (CPU mode)"]
+            else "none (CPU mode)"
         )
         prompter.show_info(
-            "\n".join(
-                [
-                    f"CPU: {hw.cpu_model} ({hw.cpu_physical_cores} physical / {hw.cpu_logical_cores} logical threads)",
-                    f"RAM: {hw.ram_available_gb:.1f} GB available of {hw.ram_total_gb:.1f} GB",
-                    f"Disk: {hw.disk_free_gb:.1f} GB free of {hw.disk_total_gb:.1f} GB",
-                    "GPU(s):",
-                    *gpu_lines,
-                    "",
-                    f"Hardware recommendation: up to {hw.recommended_max_lanes} parallel lane(s), "
-                    f"{hw.recommended_test_workers} test worker(s)/lane, Librarian device={hw.recommended_librarian_device}.",
-                ]
-            )
+            f"CPU: {hw.cpu_model} ({hw.cpu_physical_cores}C/{hw.cpu_logical_cores}T)\n"
+            f"RAM: {hw.ram_available_gb:.1f}/{hw.ram_total_gb:.1f} GB free | Disk: {hw.disk_free_gb:.1f}/{hw.disk_total_gb:.1f} GB free\n"
+            f"GPU: {gpu_txt}\n"
+            f"Safe sizing: up to {hw.recommended_max_lanes} lane(s), {hw.recommended_test_workers} test worker(s)/lane."
         )
         return {
             "hardware": hw.model_dump(mode="json"),
-            "current_step": step,
-            "completed_steps": mark_completed(state, step),
-        }
-
-    def discover_objectives_node(state: OnboardingState) -> OnboardingState:
-        step = "discover_objectives"
-        if step in (state.get("completed_steps") or []):
-            return state
-        assert_prerequisites(state, step)
-        prompter.show_panel("Step 4/9 — Objectives & AI CLI", STEP_EXPLANATIONS[step])
-
-        env = EnvironmentProfile.model_validate(state["environment"])
-        claude_ok = env.tools.get("claude", None) and env.tools["claude"].installed
-        gemini_ok = env.tools.get("gemini", None) and env.tools["gemini"].installed
-        default_cli = "claude" if claude_ok or not gemini_ok else "gemini"
-
-        owner_name = prompter.ask_text("Your name or handle (optional)", default="", step=step)
-        cli_choice = prompter.ask_choice(
-            "Which terminal AI CLI(s) do you want Vanilla configured for?",
-            ["claude", "gemini", "both"],
-            default="both" if (claude_ok and gemini_ok) else default_cli,
-            step=step,
-        )
-        if cli_choice == "both":
-            primary_str = prompter.ask_choice(
-                "Which CLI should be the primary default?",
-                ["claude", "gemini"],
-                default=default_cli,
-                step=step,
-            )
-            primary_agent = AgentName(primary_str)
-            enabled_agents = [AgentName.CLAUDE, AgentName.GEMINI]
-        else:
-            primary_agent = AgentName(cli_choice)
-            enabled_agents = [primary_agent]
-
-        if isinstance(prompter, RichTerminalPrompter):
-            prompter.preferred_agent = primary_agent
-
-        auto_failover = prompter.ask_confirm(
-            "Automatically switch lanes to the alternate CLI (Claude <-> Gemini) when one hits a usage limit?",
-            default=(len(enabled_agents) > 1),
-            step=step,
-        )
-        plain_lang = prompter.ask_confirm(
-            "Should agents explain results in plain language (minimal jargon)?",
-            default=True,
-            step=step,
-        )
-        raw_objectives = prompter.ask_text(
-            "Main objectives for your AI factory (comma-separated)",
-            default="ship reliable features faster, keep docs accurate, prevent regressions",
-            step=step,
-        )
-        objectives = [o.strip() for o in raw_objectives.split(",") if o.strip()]
-        autonomy = prompter.ask_text(
-            "What actions always require your explicit approval?",
-            default="releases/tags, destructive deletes, schema/infra/CI workflow changes",
-            step=step,
-        )
-        profile = UserProfile(
-            owner_name=owner_name,
-            plain_language=plain_lang,
-            primary_agent=primary_agent,
-            enabled_agents=enabled_agents,
-            auto_failover=auto_failover,
-            objectives=objectives,
-            autonomy_notes=autonomy,
-        )
-        return {
-            "user_profile": profile.model_dump(mode="json"),
             "current_step": step,
             "completed_steps": mark_completed(state, step),
         }
@@ -327,52 +452,40 @@ def build_onboarding_graph(
         if step in (state.get("completed_steps") or []):
             return state
         assert_prerequisites(state, step)
-        prompter.show_panel("Step 5/10 — Hardware-Matched Software Provisioning", STEP_EXPLANATIONS[step])
+        level = _level_of(state)
+        prompter.show_panel("Step 7/14 — Reliable Software Setup", step_blurb(step, level))
 
         env = EnvironmentProfile.model_validate(state["environment"])
         hw = HardwareProfile.model_validate(state["hardware"])
         user = UserProfile.model_validate(state["user_profile"])
 
+        probe = build_install_plan(env, hw, desired_agents=user.enabled_agents)
         gpu_opt = False
-        probe_plan = build_install_plan(env, hw, desired_agents=user.enabled_agents)
-        if probe_plan.hardware_tier == HardwareTier.GPU_WORKSTATION:
+        if probe.hardware_tier == HardwareTier.GPU_WORKSTATION:
             gpu_opt = prompter.ask_confirm(
-                "This machine qualifies as a GPU workstation — include the optional reliable GPU Librarian stack (PyTorch + BGE)?",
+                "GPU workstation detected — include optional local GPU Librarian stack?",
                 default=False,
                 step=step,
             )
         plan = build_install_plan(
-            env,
-            hw,
-            desired_agents=user.enabled_agents,
-            include_gpu_librarian=gpu_opt,
+            env, hw, desired_agents=user.enabled_agents, include_gpu_librarian=gpu_opt
         )
-
-        lines = [
-            f"Hardware tier: {plan.hardware_tier.value} | Package manager: {plan.package_manager}"
-            + (f" | CUDA wheel: {plan.cuda_wheel_tag}" if plan.cuda_wheel_tag else ""),
-            "Software plan:",
-        ]
+        lines = [f"Tier: {plan.hardware_tier.value} | Package manager: {plan.package_manager}"]
         for act in plan.actions:
-            status = "OK (installed)" if act.already_installed else f"INSTALL ({act.version_spec})"
-            cmd_str = f"  -> {' '.join(act.command)}" if (not act.already_installed and act.command) else ""
-            lines.append(f"  - {act.component:20s}: {status}{cmd_str}")
+            tag = "OK" if act.already_installed else f"INSTALL ({act.version_spec})"
+            lines.append(f"  - {act.component:20s}: {tag}")
         prompter.show_info("\n".join(lines))
 
-        applied_results: list[dict[str, Any]] = []
+        applied: list[dict[str, Any]] = []
         if plan.pending_actions:
             run_now = prompter.ask_confirm(
-                f"Install {len(plan.pending_actions)} missing component(s) now? (No = skip for now; run `vanilla setup --apply` later)",
+                f"Install {len(plan.pending_actions)} missing tool(s) now? (No = run `vanilla setup --apply` later)",
                 default=False,
                 step=step,
             )
             if run_now:
-                res = execute_install_plan(plan, dry_run=False)
-                for r in res:
-                    applied_results.append({"component": r.component, "ok": r.ok, "skipped": r.skipped})
-                    if not r.skipped:
-                        mark = "OK" if r.ok else f"FAILED (rc={r.returncode})"
-                        prompter.show_info(f"  [{mark}] {r.component}")
+                for r in execute_install_plan(plan, dry_run=False):
+                    applied.append({"component": r.component, "ok": r.ok, "skipped": r.skipped})
 
         return {
             "install_plan": {
@@ -380,7 +493,7 @@ def build_onboarding_graph(
                 "package_manager": plan.package_manager,
                 "cuda_wheel_tag": plan.cuda_wheel_tag,
                 "pending_count": len(plan.pending_actions),
-                "results": applied_results,
+                "results": applied,
             },
             "current_step": step,
             "completed_steps": mark_completed(state, step),
@@ -391,42 +504,23 @@ def build_onboarding_graph(
         if step in (state.get("completed_steps") or []):
             return state
         assert_prerequisites(state, step)
-        prompter.show_panel("Step 5/9 — First Project & Project Type", STEP_EXPLANATIONS[step])
+        level = _level_of(state)
+        prompter.show_panel("Step 8/14 — First Project", step_blurb(step, level))
 
         default_path = str((project_path_default or Path.cwd()).resolve())
-        raw_path = prompter.ask_text("Path to your first project folder", default=default_path, step=step)
+        raw_path = prompter.ask_text("Project folder path", default=default_path, step=step)
         proj_path = Path(raw_path).expanduser().resolve()
         insp = inspect_repository(proj_path)
-
         prompter.show_info(
-            "\n".join(
-                [
-                    f"Inspected: {insp.path}",
-                    f"  Git repo: {'yes' if insp.is_git_repo else 'no'} | Branch: {insp.current_branch} | Commits: {insp.commit_count}",
-                    f"  Code size: {insp.code_lines:,} lines across {insp.code_files:,} files | Stack: {', '.join(insp.stack) or 'undetected'}",
-                    f"  Suggested project type: {insp.suggested_type.value} ({insp.suggestion_reason})",
-                ]
-            )
+            f"Found: {insp.code_lines:,} lines ({insp.code_files} files), stack={', '.join(insp.stack) or 'new'}, "
+            f"suggested={insp.suggested_type.value}."
         )
-
         proj_name = prompter.ask_text("Project name", default=proj_path.name, step=step)
         ptype_str = prompter.ask_choice(
-            "Select project type (adjusts Librarian, guardrails, and sizing)",
-            [p.value for p in ProjectType],
-            default=insp.suggested_type.value,
-            step=step,
+            "Project type", [p.value for p in ProjectType], default=insp.suggested_type.value, step=step
         )
         ptype = ProjectType(ptype_str)
-        preset = preset_for(ptype)
-        prompter.show_info(
-            f"Posture applied for `{ptype.value}`: {preset.summary}\n"
-            f"  Librarian Zoom-In: {'ON' if preset.use_librarian_zoom_in else 'OFF (read directly)'} | "
-            f"Context target: {int(preset.context_target[0]*100)}-{int(preset.context_target[1]*100)}% (flag {int(preset.context_flag*100)}%)"
-        )
-
-        default_branch = prompter.ask_text(
-            "Working/base branch for build lanes", default=insp.current_branch or "main", step=step
-        )
+        default_branch = prompter.ask_text("Working branch", default=insp.current_branch or "main", step=step)
         release_branch = prompter.ask_text("Release branch", default="main", step=step)
 
         proj = ProjectConfig(
@@ -457,22 +551,15 @@ def build_onboarding_graph(
         if step in (state.get("completed_steps") or []):
             return state
         assert_prerequisites(state, step)
-        prompter.show_panel("Step 7/12 — GitHub Account & CI/CD Pipeline", STEP_EXPLANATIONS[step])
-
-        import os
-        import subprocess
+        level = _level_of(state)
+        prompter.show_panel("Step 9/14 — GitHub & CI/CD", step_blurb(step, level))
 
         proj = ProjectConfig.model_validate(state["project"])
         gh_logged_in = False
         gh_account = ""
         if os.environ.get("VANILLA_SKIP_GH") != "1":
             try:
-                proc = subprocess.run(
-                    ["gh", "auth", "status"],
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                )
+                proc = subprocess.run(["gh", "auth", "status"], capture_output=True, text=True, timeout=10)
                 if proc.returncode == 0:
                     gh_logged_in = True
                     out = (proc.stdout or "") + (proc.stderr or "")
@@ -484,28 +571,17 @@ def build_onboarding_graph(
                 pass
 
         if gh_logged_in:
-            prompter.show_info(f"GitHub CLI is signed in ({gh_account or 'authenticated'}).")
+            prompter.show_info(f"GitHub: signed in ({gh_account or 'OK'}).")
         else:
             prompter.show_info(
-                "GitHub CLI is not signed in yet. To set up GitHub in 2 minutes:\n"
-                "  1. Create a free account at https://github.com/signup (if you don't have one)\n"
-                "  2. Run `gh auth login` in your terminal and follow the browser sign-in prompt\n"
-                "  3. Create a repo with `gh repo create <name> --private --source=. --push`"
+                "GitHub not signed in: create a free account at https://github.com/signup, then run `gh auth login`."
             )
 
         proj_path = Path(proj.path)
         existing_ci = list((proj_path / ".github" / "workflows").glob("*.y*ml")) if proj_path.is_dir() else []
         write_ci = False
-        if existing_ci:
-            prompter.show_info(
-                f"Existing CI workflow(s) detected: {', '.join(p.name for p in existing_ci)}."
-            )
-        else:
-            write_ci = prompter.ask_confirm(
-                f"Generate a starter GitHub Actions CI workflow (`.github/workflows/ci.yml`) tailored to `{', '.join(proj.stack) or 'python'}`?",
-                default=False,
-                step=step,
-            )
+        if not existing_ci:
+            write_ci = prompter.ask_confirm("Create a starter `.github/workflows/ci.yml`?", default=False, step=step)
 
         return {
             "github_cicd": {
@@ -523,7 +599,8 @@ def build_onboarding_graph(
         if step in (state.get("completed_steps") or []):
             return state
         assert_prerequisites(state, step)
-        prompter.show_panel("Step 6/9 — Build Lanes", STEP_EXPLANATIONS[step])
+        level = _level_of(state)
+        prompter.show_panel("Step 10/14 — Build Lanes", step_blurb(step, level))
 
         hw = HardwareProfile.model_validate(state["hardware"])
         proj = ProjectConfig.model_validate(state["project"])
@@ -531,47 +608,28 @@ def build_onboarding_graph(
         lanes = _default_lanes(Path(proj.path), hw, user.primary_agent)
 
         while True:
-            summary_lines = [
-                f"Configured lanes ({len(lanes)}; hardware recommends up to {hw.recommended_max_lanes}):"
-            ]
-            for ln in lanes:
-                summary_lines.append(
-                    f"  - {ln.name} ({ln.weight}) | agent={ln.agent.value if ln.agent else user.primary_agent.value} | "
-                    f"queue={ln.queue_file} | folder={ln.folder}"
-                )
-            prompter.show_info("\n".join(summary_lines))
-
-            action = prompter.ask_choice(
-                "Lanes action",
-                ["accept", "add", "remove"],
-                default="accept",
-                step=step,
+            prompter.show_info(
+                "Lanes: "
+                + (", ".join(f"{ln.name} ({ln.weight})" for ln in lanes) or "none")
             )
+            action = prompter.ask_choice("Lanes action", ["accept", "add", "remove"], default="accept", step=step)
             if action == "accept":
                 break
             if action == "add":
                 name = prompter.ask_text("New lane name (e.g. docs, mobile, bugfix)", default="custom", step=step)
                 if any(x.name == name for x in lanes):
-                    prompter.show_info(f"Lane '{name}' already exists.")
                     continue
                 weight = prompter.ask_choice(
                     "Lane weight", ["primary", "secondary", "accessory", "custom"], default="custom", step=step
                 )
                 folder = prompter.ask_text(
-                    "Lane working folder",
+                    "Lane folder",
                     default=str(Path(proj.path).parent / f"{Path(proj.path).name}-{name}"),
                     step=step,
                 )
-                queue = prompter.ask_text(
-                    "Queue file path (relative to repo)",
-                    default=f"docs/build-queue-{name}.md",
-                    step=step,
-                )
+                queue = prompter.ask_text("Queue file", default=f"docs/build-queue-{name}.md", step=step)
                 lane_agent = prompter.ask_choice(
-                    "Agent CLI for this lane",
-                    ["claude", "gemini"],
-                    default=user.primary_agent.value,
-                    step=step,
+                    "Lane AI CLI", ["claude", "gemini"], default=user.primary_agent.value, step=step
                 )
                 lanes.append(
                     LaneConfig(
@@ -583,10 +641,7 @@ def build_onboarding_graph(
                         test_workers=hw.recommended_test_workers,
                     )
                 )
-            elif action == "remove":
-                if not lanes:
-                    prompter.show_info("No lanes left to remove.")
-                    continue
+            elif action == "remove" and lanes:
                 target = prompter.ask_choice(
                     "Which lane to remove?", [x.name for x in lanes], default=lanes[-1].name, step=step
                 )
@@ -603,75 +658,49 @@ def build_onboarding_graph(
         if step in (state.get("completed_steps") or []):
             return state
         assert_prerequisites(state, step)
-        prompter.show_panel("Step 9/12 — Budget, Cost Estimate & Accountant", STEP_EXPLANATIONS[step])
+        level = _level_of(state)
+        prompter.show_panel("Step 11/14 — Budget & Accountant", step_blurb(step, level))
 
         user = UserProfile.model_validate(state["user_profile"])
-        currency = prompter.ask_choice("Billing currency", ["USD", "EUR", "GBP"], default="USD", step=step)
-        budget_raw = prompter.ask_text(f"Monthly AI & CI budget ({currency})", default="150", step=step)
+        currency = prompter.ask_choice("Currency", ["USD", "EUR", "GBP"], default="USD", step=step)
+        budget_raw = prompter.ask_text(f"Monthly budget ({currency})", default="150", step=step)
         try:
             monthly_budget = max(0.0, float(budget_raw))
         except ValueError:
             monthly_budget = 150.0
 
         subs: list[SubscriptionEntry] = []
-        if AgentName.CLAUDE in user.enabled_agents:
-            c_cost = prompter.ask_text(
-                f"Claude monthly subscription cost ({currency}, 0 if pay-per-token API)", default="100", step=step
-            )
-            try:
-                val = max(0.0, float(c_cost))
-            except ValueError:
-                val = 100.0
-            if val > 0:
-                subs.append(
-                    SubscriptionEntry(
-                        name="Claude Subscription",
-                        provider="claude",
-                        monthly_cost=val,
-                        weekly_allowance_note="Track weekly cap via `vanilla account log-allowance claude <pct>`",
-                    )
+        for ag, default_cost in ((AgentName.CLAUDE, "100"), (AgentName.GEMINI, "20")):
+            if ag in user.enabled_agents:
+                raw_c = prompter.ask_text(
+                    f"{ag.value.title()} monthly subscription ({currency}, 0 if free/API)",
+                    default=default_cost,
+                    step=step,
                 )
-        if AgentName.GEMINI in user.enabled_agents:
-            g_cost = prompter.ask_text(
-                f"Gemini monthly subscription cost ({currency}, 0 if free tier or API)", default="20", step=step
-            )
-            try:
-                val = max(0.0, float(g_cost))
-            except ValueError:
-                val = 20.0
-            if val > 0:
-                subs.append(
-                    SubscriptionEntry(
-                        name="Gemini Subscription",
-                        provider="gemini",
-                        monthly_cost=val,
-                        weekly_allowance_note="Track weekly cap via `vanilla account log-allowance gemini <pct>`",
+                try:
+                    val = max(0.0, float(raw_c))
+                except ValueError:
+                    val = float(default_cost)
+                if val > 0:
+                    subs.append(
+                        SubscriptionEntry(
+                            name=f"{ag.value.title()} Subscription",
+                            provider=ag.value,
+                            monthly_cost=val,
+                        )
                     )
-                )
 
-        self_hosted = prompter.ask_confirm(
-            "Do you use self-hosted GitHub Actions runners ($0/min billed by GitHub)?",
-            default=False,
-            step=step,
-        )
-        included_min = 0 if self_hosted else 2000
-
+        self_hosted = prompter.ask_confirm("Use self-hosted GitHub Actions runners ($0/min)?", default=False, step=step)
         acct = AccountantConfig(
             enabled=True,
             currency=currency,
             monthly_budget=monthly_budget,
             subscriptions=subs,
-            github_included_actions_minutes=included_min,
+            github_included_actions_minutes=0 if self_hosted else 2000,
             self_hosted_runners=self_hosted,
         )
-        fixed_total = acct.fixed_monthly_total()
-        headroom = round(monthly_budget - fixed_total, 2)
         prompter.show_info(
-            f"Initial monthly cost estimate:\n"
-            f"  - Fixed subscriptions: {currency} {fixed_total:,.2f}/mo\n"
-            f"  - Monthly budget:      {currency} {monthly_budget:,.2f}/mo\n"
-            f"  - Variable headroom:   {currency} {headroom:,.2f}/mo "
-            f"(CI runners: {'self-hosted $0/min' if self_hosted else f'{included_min:,} free hosted min/mo'})"
+            f"Estimate: {currency} {acct.fixed_monthly_total():,.2f}/mo fixed vs {currency} {monthly_budget:,.2f}/mo budget."
         )
         return {
             "accountant": acct.model_dump(mode="json"),
@@ -684,63 +713,45 @@ def build_onboarding_graph(
         if step in (state.get("completed_steps") or []):
             return state
         assert_prerequisites(state, step)
-        prompter.show_panel("Step 7/9 — Weekly Routine", STEP_EXPLANATIONS[step])
-
+        level = _level_of(state)
         user = UserProfile.model_validate(state["user_profile"])
-        enabled = prompter.ask_confirm("Enable the weekly Head Librarian + Coordinator Site Check routine?", default=True, step=step)
+        prompter.show_panel("Step 12/14 — 5-Step Weekly Routine", step_blurb(step, level))
+
+        enabled = prompter.ask_confirm("Enable the weekly 5-step routine?", default=True, step=step)
         if not enabled:
-            routine = WeeklyRoutineConfig(enabled=False, head_librarian_enabled=False, site_check_enabled=False)
+            routine = WeeklyRoutineConfig(
+                enabled=False,
+                head_librarian_enabled=False,
+                research_enabled=False,
+                accountant_enabled=False,
+                ceo_enabled=False,
+                site_check_enabled=False,
+            )
         else:
             day = prompter.ask_choice(
-                "Which day of the week should the routine run?",
+                "Day of week",
                 ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"],
                 default="friday",
                 step=step,
             )
-            hour_str = prompter.ask_text("Start hour (0-23, local time)", default="7", step=step)
+            hour_str = prompter.ask_text("Start hour (0-23)", default="7", step=step)
             hour = int(hour_str) if hour_str.isdigit() and 0 <= int(hour_str) <= 23 else 7
-            hl_on = prompter.ask_confirm(
-                "Run Step 1 — Head Librarian housekeeping (maps, broken links, health X-ray, no code edits)?",
-                default=True,
-                step=step,
-            )
-            res_on = prompter.ask_confirm(
-                "Run Step 2 — Weekly Researcher (vulnerabilities/Dependabot, tech-stack updates, & AI model context-window check for 20-40% lane sizing)?",
-                default=True,
-                step=step,
-            )
-            extra_topics: list[str] = []
-            if res_on:
-                raw_topics = prompter.ask_text(
-                    "Any extra weekly research topics to watch (comma-separated, optional)",
-                    default="",
-                    step=step,
-                )
-                extra_topics = [t.strip() for t in raw_topics.split(",") if t.strip()]
-            sc_on = prompter.ask_confirm(
-                "Run Step 4 — Read-only Coordinator Site Check (1-page Executive Brief + next week's plan)?",
-                default=True,
-                step=step,
-            )
-            acct_on = prompter.ask_confirm(
-                "Run Step 3 — Weekly Accountant (monthly budget vs spend, Actions minutes, token usage & allowances)?",
-                default=True,
-                step=step,
-            )
+            raw_topics = prompter.ask_text("Extra weekly research topics (comma-separated, optional)", default="", step=step)
+            extra_topics = [t.strip() for t in raw_topics.split(",") if t.strip()]
             routine = WeeklyRoutineConfig(
                 enabled=True,
                 day_of_week=day,  # type: ignore[arg-type]
                 hour=hour,
                 minute=0,
-                head_librarian_enabled=hl_on,
+                head_librarian_enabled=True,
                 head_librarian_agent=user.primary_agent,
-                research_enabled=res_on,
+                research_enabled=True,
                 research_extra_topics=extra_topics,
-                accountant_enabled=acct_on,
-                site_check_enabled=sc_on,
+                accountant_enabled=True,
+                ceo_enabled=True,
+                site_check_enabled=True,
                 site_check_agent=user.primary_agent,
             )
-
         return {
             "weekly_routine": routine.model_dump(mode="json"),
             "current_step": step,
@@ -752,68 +763,32 @@ def build_onboarding_graph(
         if step in (state.get("completed_steps") or []):
             return state
         assert_prerequisites(state, step)
-        prompter.show_panel("Step 8/9 — Clock, Calculator, Rules & Light Metrics", STEP_EXPLANATIONS[step])
-
+        level = _level_of(state)
         proj = ProjectConfig.model_validate(state["project"])
         preset = preset_for(proj.project_type)
+        prompter.show_panel("Step 13/14 — Tools & Rules", step_blurb(step, level))
 
-        clock_on = prompter.ask_confirm("Give the model the exact host Clock tool (MCP + hook)?", default=True, step=step)
-        calc_on = prompter.ask_confirm("Give the model the deterministic Calculator tool (MCP)?", default=True, step=step)
-        research_on = prompter.ask_confirm(
-            "Enable the Researcher (strategy-first Google + domain portals like PubMed, arXiv, GitHub, StackOverflow, YouTube)?",
-            default=True,
+        clock_on = prompter.ask_confirm("Enable Clock & Calculator MCP tools?", default=True, step=step)
+        research_prof = prompter.ask_choice(
+            "Primary research domain",
+            ["software", "medical", "science", "engineering", "legal", "finance", "general"],
+            default="software",
             step=step,
         )
-        research_prof = "software"
-        if research_on:
-            research_prof = prompter.ask_choice(
-                "Primary research domain/profession (auto-detection still adapts per question)",
-                ["software", "medical", "science", "engineering", "legal", "finance", "general"],
-                default="software",
-                step=step,
-            )
-        lib_mode = prompter.ask_choice(
-            "Librarian search mode",
-            ["builtin", "external", "disabled"],
-            default="builtin",
-            step=step,
-        )
-        ext_url = "http://127.0.0.1:8765/mcp"
-        if lib_mode == "external":
-            ext_url = prompter.ask_text("External librarian-mcp HTTP URL", default=ext_url, step=step)
-
-        fp_ddd_on = prompter.ask_confirm(
-            "Enforce moderate FP & pragmatic DDD principles (domain-named modules, small pure functions, no ceremony)?",
-            default=True,
-            step=step,
-        )
-        core_inst = prompter.ask_text(
-            "Core behavioral instruction for the model",
-            default=DEFAULT_CORE_INSTRUCTION,
-            step=step,
-        )
-        extra_raw = prompter.ask_text(
-            "Any extra standing rules (semicolon-separated, optional)", default="", step=step
-        )
-        extra_rules = [r.strip() for r in extra_raw.split(";") if r.strip()]
-        metrics_on = prompter.ask_confirm(
-            "Gather light workflow metrics (durations, retries, 20-40% context fill, tool calls) to propose improvements?",
-            default=True,
-            step=step,
-        )
+        lib_mode = prompter.ask_choice("Librarian mode", ["builtin", "external", "disabled"], default="builtin", step=step)
+        fp_ddd_on = prompter.ask_confirm("Enforce moderate FP & pragmatic DDD + OpenSpec + PR simplify/review?", default=True, step=step)
+        core_inst = prompter.ask_text("Core honesty instruction", default=DEFAULT_CORE_INSTRUCTION, step=step)
 
         tools_cfg = ToolsConfig(
             clock_enabled=clock_on,
-            calculator_enabled=calc_on,
+            calculator_enabled=clock_on,
             librarian_mode=lib_mode,  # type: ignore[arg-type]
-            external_librarian_url=ext_url,
             core_instruction=core_inst,
             enforce_moderate_fp_ddd=fp_ddd_on,
-            extra_rules=extra_rules,
         )
-        researcher_cfg = ResearcherConfig(enabled=research_on, profession=research_prof)
+        researcher_cfg = ResearcherConfig(enabled=True, profession=research_prof)
         metrics_cfg = MetricsConfig(
-            enabled=metrics_on,
+            enabled=True,
             context_target_low=preset.context_target[0],
             context_target_high=preset.context_target[1],
             context_flag=preset.context_flag,
@@ -829,7 +804,8 @@ def build_onboarding_graph(
     def review_and_apply_node(state: OnboardingState) -> OnboardingState:
         step = "review_and_apply"
         assert_prerequisites(state, step)
-        prompter.show_panel("Step 9/9 — Review & Apply", STEP_EXPLANATIONS[step])
+        level = _level_of(state)
+        prompter.show_panel("Step 14/14 — Review & Apply", step_blurb(step, level))
 
         cfg = VanillaConfig(
             onboarded=True,
@@ -844,31 +820,20 @@ def build_onboarding_graph(
             accountant=AccountantConfig.model_validate(state.get("accountant") or {}),
             metrics=MetricsConfig.model_validate(state["metrics"]),
         )
-
-        summary = [
-            f"Primary CLI: {cfg.user.primary_agent.value} (enabled: {', '.join(a.value for a in cfg.user.enabled_agents)}, auto-failover: {'ON' if cfg.user.auto_failover else 'OFF'})",
-            f"Project: {cfg.project.name} ({cfg.project.project_type.value}) at {cfg.project.path}",
-            f"Lanes ({len(cfg.lanes)}): {', '.join(ln.name for ln in cfg.lanes) or 'none'}",
-            f"Budget & Accountant: {cfg.accountant.currency} {cfg.accountant.monthly_budget:,.2f}/mo (fixed subs: {cfg.accountant.currency} {cfg.accountant.fixed_monthly_total():,.2f}/mo)",
-            f"Weekly 4-step routine: {'ON (' + cfg.weekly_routine.day_of_week + f' {cfg.weekly_routine.hour:02d}:{cfg.weekly_routine.minute:02d})' if cfg.weekly_routine.enabled else 'OFF'}",
-            f"Four pillars: Librarian ({cfg.tools.librarian_mode}), Researcher ({'ON: ' + cfg.researcher.profession if cfg.researcher.enabled else 'OFF'}), Accountant, Coordinator",
-            f"Tools: clock={cfg.tools.clock_enabled}, calculator={cfg.tools.calculator_enabled} | FP/DDD={cfg.tools.enforce_moderate_fp_ddd}",
-            f'Core instruction: "{cfg.tools.core_instruction}"',
-        ]
-        prompter.show_info("\n".join(summary))
-
-        confirm = prompter.ask_confirm(
-            f"Save Vanilla configuration and generated files under {resolved_home}?",
-            default=True,
-            step=step,
+        prompter.show_info(
+            f"Level: {cfg.user.experience_level.value} | Primary AI: {cfg.user.primary_agent.value} "
+            f"(enabled: {', '.join(a.value for a in cfg.user.enabled_agents)})\n"
+            f"Project: {cfg.project.name} ({cfg.project.project_type.value}) | Lanes: {', '.join(ln.name for ln in cfg.lanes) or 'none'}\n"
+            f"Budget: {cfg.accountant.currency} {cfg.accountant.monthly_budget:,.2f}/mo | "
+            f"Weekly 5-step routine: {'ON (' + cfg.weekly_routine.day_of_week + ')' if cfg.weekly_routine.enabled else 'OFF'}"
         )
-        if not confirm:
+
+        if not prompter.ask_confirm(f"Save config & generated files under {resolved_home}?", default=True, step=step):
             return {"aborted": True, "current_step": step}
 
         saved_cfg = save_config(cfg, home=resolved_home)
         generated = apply_generated_files(cfg, home=resolved_home)
 
-        # Write starter CI workflow directly into the project only if explicitly approved in Step 7
         if (state.get("github_cicd") or {}).get("write_starter_ci") and cfg.project:
             wf = Path(cfg.project.path) / ".github" / "workflows" / "ci.yml"
             wf.parent.mkdir(parents=True, exist_ok=True)
@@ -879,7 +844,6 @@ def build_onboarding_graph(
                 )
                 generated.append(wf)
 
-        # Build initial built-in Librarian index (project + any detected reference shelves like web-guidance)
         if cfg.tools.librarian_mode == "builtin" and cfg.project and Path(cfg.project.path).is_dir():
             lib = BuiltinLibrarian(
                 Path(cfg.project.path),
@@ -887,27 +851,18 @@ def build_onboarding_graph(
                 preset=cfg.behavior_preset(),
             )
             try:
-                stats = lib.refresh()
-                prompter.show_info(
-                    f"Librarian indexed {stats['indexed']} files and {stats['commits_indexed']} commits."
-                )
-            except Exception as exc:
-                prompter.show_info(f"Librarian initial index skipped: {exc}")
-
-        if cfg.tools.librarian_mode == "builtin":
+                lib.refresh()
+            except Exception:
+                pass
             for s_name in cfg.tools.shelves:
                 s_path = cfg.tools.resolve_shelf_path(s_name)
                 if s_path:
                     try:
-                        s_lib = BuiltinLibrarian(
+                        BuiltinLibrarian(
                             s_path,
                             resolved_home / "librarian" / f"shelf-{s_name}.sqlite",
                             is_shelf=True,
-                        )
-                        s_stats = s_lib.refresh()
-                        prompter.show_info(
-                            f"Librarian shelf '{s_name}' indexed {s_stats['indexed']} reference files (queried on demand)."
-                        )
+                        ).refresh()
                     except Exception:
                         pass
 
@@ -922,10 +877,12 @@ def build_onboarding_graph(
         return END if state.get("aborted") else "discover_environment"
 
     graph = StateGraph(OnboardingState)
-    graph.add_node("welcome_and_overview", welcome_and_overview)
+    graph.add_node("profile_and_level", profile_and_level_node)
+    graph.add_node("choose_primary_agent", choose_primary_agent_node)
+    graph.add_node("connect_credentials", connect_credentials_node)
+    graph.add_node("welcome_and_overview", welcome_and_overview_node)
     graph.add_node("discover_environment", discover_environment_node)
     graph.add_node("discover_hardware", discover_hardware_node)
-    graph.add_node("discover_objectives", discover_objectives_node)
     graph.add_node("provision_software", provision_software_node)
     graph.add_node("discover_project", discover_project_node)
     graph.add_node("setup_github_and_cicd", setup_github_and_cicd_node)
@@ -935,15 +892,17 @@ def build_onboarding_graph(
     graph.add_node("configure_tools_and_rules", configure_tools_and_rules_node)
     graph.add_node("review_and_apply", review_and_apply_node)
 
-    graph.add_edge(START, "welcome_and_overview")
+    graph.add_edge(START, "profile_and_level")
+    graph.add_edge("profile_and_level", "choose_primary_agent")
+    graph.add_edge("choose_primary_agent", "connect_credentials")
+    graph.add_edge("connect_credentials", "welcome_and_overview")
     graph.add_conditional_edges(
         "welcome_and_overview",
         _route_after_welcome,
         {END: END, "discover_environment": "discover_environment"},
     )
     graph.add_edge("discover_environment", "discover_hardware")
-    graph.add_edge("discover_hardware", "discover_objectives")
-    graph.add_edge("discover_objectives", "provision_software")
+    graph.add_edge("discover_hardware", "provision_software")
     graph.add_edge("provision_software", "discover_project")
     graph.add_edge("discover_project", "setup_github_and_cicd")
     graph.add_edge("setup_github_and_cicd", "configure_lanes")
@@ -964,7 +923,7 @@ def run_onboarding(
     reset: bool = False,
     project_path_default: Path | None = None,
 ) -> OnboardingState:
-    """Execute the strict 9-step LangGraph onboarding with SQLite checkpointing."""
+    """Execute the strict 2-phase, 14-step LangGraph onboarding with SQLite checkpointing."""
     resolved_home = home or vanilla_home()
     resolved_home.mkdir(parents=True, exist_ok=True)
     ckpt_path = resolved_home / "onboarding.sqlite"
@@ -988,7 +947,7 @@ def run_onboarding(
             done = initial_state["completed_steps"]
             if len(done) < len(ONBOARDING_STEPS):
                 active_prompter.show_info(
-                    f"Resuming onboarding from checkpoint ({len(done)}/{len(ONBOARDING_STEPS)} steps completed)."
+                    f"Resuming onboarding from checkpoint ({len(done)}/{len(ONBOARDING_STEPS)} steps done)."
                 )
         final_state: OnboardingState = app.invoke(initial_state, config=run_cfg)
         if not final_state.get("aborted"):
@@ -1002,11 +961,13 @@ def run_onboarding(
 
 def format_onboarding_steps_table(completed: list[str] | None = None) -> Table:
     done = set(completed or [])
-    table = Table(title=f"Vanilla LangGraph Onboarding Sequence ({len(ONBOARDING_STEPS)} Strict Steps)")
+    table = Table(title=f"Vanilla 2-Phase LangGraph Onboarding ({len(ONBOARDING_STEPS)} Strict Steps)")
     table.add_column("#", justify="right", style="cyan")
+    table.add_column("Phase")
     table.add_column("Step", style="bold")
     table.add_column("Status")
     for idx, name in enumerate(ONBOARDING_STEPS, start=1):
+        phase = "1: Setup" if name in PHASE1_NON_AGENTIC_STEPS else "2: AI-Assisted"
         status = "[green]done[/green]" if name in done else "[dim]pending[/dim]"
-        table.add_row(str(idx), name, status)
+        table.add_row(str(idx), phase, name, status)
     return table

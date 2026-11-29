@@ -7,8 +7,24 @@ import platform
 from pathlib import Path
 
 from vanilla.agents.registry import get_backend
-from vanilla.config import AgentName, LaneConfig, VanillaConfig, vanilla_home
+from vanilla.config import AgentName, ExperienceLevel, LaneConfig, VanillaConfig, vanilla_home
 from vanilla.tools.clock import render_clock_hook_bash, render_clock_hook_powershell
+
+
+def _level_communication_rule(level: ExperienceLevel) -> str:
+    if level == ExperienceLevel.NOOB:
+        return (
+            "Communication level `noob`: Speak in warm, ultra-simple plain English (understandable by a 9-year-old). "
+            "Never assume terminal, Git, GitHub, or DevOps jargon — use short 1-sentence analogies and give complete copy-paste commands."
+        )
+    if level == ExperienceLevel.PRO:
+        return (
+            "Communication level `pro`: Be terse and direct for an experienced developer — skip beginner explanations, "
+            "surface exact paths, diffs, metrics, and trade-offs."
+        )
+    return (
+        "Communication level `normal`: Explain decisions and results in clear, concise plain English without unnecessary jargon."
+    )
 
 
 def render_agent_instructions(cfg: VanillaConfig, agent: AgentName) -> str:
@@ -23,9 +39,11 @@ def render_agent_instructions(cfg: VanillaConfig, agent: AgentName) -> str:
         "",
         "## Core Posture",
         f"- **{cfg.tools.core_instruction}**",
+        f"- {_level_communication_rule(cfg.user.experience_level)} (Switchable anytime via `vanilla level noob|normal|pro`.)",
     ]
-    if cfg.user.plain_language:
-        lines.append("- Explain decisions and results in plain language without unnecessary jargon.")
+    if cfg.user.owner_name or cfg.user.about:
+        who = ", ".join(p for p in (cfg.user.owner_name, cfg.user.about) if p)
+        lines.append(f"- **Owner profile:** {who}.")
     if cfg.user.autonomy_notes:
         lines.append(f"- **Autonomy boundary:** {cfg.user.autonomy_notes}")
 

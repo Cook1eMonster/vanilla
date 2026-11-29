@@ -30,6 +30,12 @@ class AgentName(StrEnum):
     GEMINI = "gemini"
 
 
+class ExperienceLevel(StrEnum):
+    NOOB = "noob"
+    NORMAL = "normal"
+    PRO = "pro"
+
+
 class ProjectType(StrEnum):
     GREENFIELD = "greenfield"
     BROWNFIELD = "brownfield"
@@ -367,6 +373,9 @@ class ResearcherConfig(BaseModel):
 
 class UserProfile(BaseModel):
     owner_name: str = ""
+    about: str = ""
+    age: int | None = None
+    experience_level: ExperienceLevel = ExperienceLevel.NORMAL
     plain_language: bool = True
     primary_agent: AgentName = AgentName.CLAUDE
     enabled_agents: list[AgentName] = Field(default_factory=lambda: [AgentName.CLAUDE, AgentName.GEMINI])
