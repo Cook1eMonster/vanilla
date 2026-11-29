@@ -395,6 +395,100 @@ def _agentic_cooldown_file(home: Path) -> Path:
     return d / "agentic-throttle-last.json"
 
 
+def _throttle_state_file(home: Path) -> Path:
+    d = home / "logs"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "throttle-state.json"
+
+
+def apply_recovery_hysteresis(
+    snap: ResourceSnapshot,
+    raw_decision: ThrottleDecision,
+    cfg: VanillaConfig,
+    *,
+    home: Path | None = None,
+    now_epoch: float | None = None,
+) -> tuple[ThrottleDecision, dict[str, Any]]:
+    """Instant brakes on load; smooth hysteresis-protected gas pedal when resources free up again.
+
+    - Dropping down (`full_speed` -> `throttled`/`standstill`): applies IMMEDIATELY (0s delay) so
+      games never stutter.
+    - Pushing the gas pedal back UP (`standstill`/`throttled` -> `full_speed`): verifies resources
+      stay comfortably free for `recovery_stable_sec` (default 90s, avoiding false restarts during
+      brief game loading screens), then transitions cleanly to `full_speed`, re-enables all runners,
+      restores full CPUs/workers/GPU Librarian, and resets the agentic cooldown for the next session.
+    """
+    resolved_home = home or vanilla_home()
+    sfile = _throttle_state_file(resolved_home)
+    now_ts = now_epoch if now_epoch is not None else time.time()
+    prev: dict[str, Any] = {}
+    if sfile.exists():
+        try:
+            prev = json.loads(sfile.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            prev = {}
+
+    prev_state = str(prev.get("state") or "full_speed")
+    stable_needed = max(0, int(cfg.resource_guard.recovery_stable_sec))
+
+    # Case 1: High load / gaming / thermal / low RAM -> INSTANT BRAKES
+    if raw_decision.state != "full_speed":
+        sfile.write_text(
+            json.dumps({"state": raw_decision.state, "free_since": None, "updated_epoch": now_ts}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        return raw_decision, {"transition": f"{prev_state}->{raw_decision.state}", "gas_pedal_applied": False, "waiting_recovery_sec": 0}
+
+    # Case 2: PC is free now, and was ALREADY at full_speed -> stay at full speed
+    if prev_state == "full_speed":
+        sfile.write_text(
+            json.dumps({"state": "full_speed", "free_since": None, "updated_epoch": now_ts}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        return raw_decision, {"transition": "steady_full_speed", "gas_pedal_applied": False, "waiting_recovery_sec": 0}
+
+    # Case 3: Recovering from `standstill` or `throttled` -> check hysteresis stability window
+    free_since = prev.get("free_since")
+    if free_since is None:
+        free_since = now_ts
+    elapsed_free = max(0.0, now_ts - float(free_since))
+
+    if elapsed_free < stable_needed:
+        remaining = int(round(stable_needed - elapsed_free))
+        sfile.write_text(
+            json.dumps({"state": prev_state, "free_since": free_since, "updated_epoch": now_ts}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        held = ThrottleDecision(
+            state=prev_state,  # type: ignore[arg-type]
+            recommended_workers=0 if prev_state == "standstill" else max(1, cfg.hardware.recommended_test_workers // 2),
+            allow_gpu_librarian=False,
+            low_priority=True,
+            reasons=[
+                f"Resources clearing — confirming stability for {remaining}s before pushing gas pedal back to FULL SPEED (prevents loading-screen flap)."
+            ],
+        )
+        return held, {"transition": "recovery_confirming", "gas_pedal_applied": False, "waiting_recovery_sec": remaining}
+
+    # Stability window passed -> PUSH THE GAS PEDAL BACK TO FULL SPEED!
+    sfile.write_text(
+        json.dumps({"state": "full_speed", "free_since": None, "updated_epoch": now_ts}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    # Reset agentic high-load cooldown so the next gaming session triggers cleanly
+    _agentic_cooldown_file(resolved_home).unlink(missing_ok=True)
+    gas_decision = ThrottleDecision(
+        state="full_speed",
+        recommended_workers=max(1, cfg.hardware.recommended_test_workers),
+        allow_gpu_librarian=True,
+        low_priority=False,
+        reasons=[
+            f"Resources free & stable ({int(elapsed_free)}s) — pushing gas pedal back to FULL SPEED (re-enabling all runners, full CPUs & GPU Librarian)."
+        ],
+    )
+    return gas_decision, {"transition": f"{prev_state}->full_speed", "gas_pedal_applied": True, "waiting_recovery_sec": 0}
+
+
 def is_high_resource_trigger(
     snap: ResourceSnapshot,
     decision: ThrottleDecision,
@@ -653,6 +747,7 @@ def run_hourly_resource_check(
         home=resolved_home,
         ai_caller=ai_caller,
     )
+    decision, recovery_meta = apply_recovery_hysteresis(snap, decision, cfg, home=resolved_home)
     sync_res = sync_runners_with_throttle(cfg, decision, dry_run=dry_run, runner_fn=runner_fn)
 
     reports_dir = resolved_home / "reports"
@@ -702,6 +797,7 @@ def run_hourly_resource_check(
         "cooldown_skipped": agentic_meta["cooldown_skipped"],
         "agentic_action": agentic_meta["agentic_action"],
         "user_alert": agentic_meta["user_alert"],
+        "recovery": recovery_meta,
         "actions": sync_res["actions"],
         "diagnostics_count": len(issues),
         "report_path": str(report_path),
@@ -768,10 +864,17 @@ def run_runner_feedback_loop(
             home=resolved_home,
             ai_caller=ai_caller,
         )
+        decision, recovery_meta = apply_recovery_hysteresis(snap, decision, cfg, home=resolved_home)
         res = sync_runners_with_throttle(cfg, decision, dry_run=dry_run, runner_fn=runner_fn)
         res["agentic"] = agentic_meta
+        res["recovery"] = recovery_meta
         last_result = res
-        if res["actions"] or agentic_meta["ai_invoked"]:
+        if recovery_meta.get("gas_pedal_applied"):
+            log_fn(
+                f"[runners-feedback] GAS PEDAL -> FULL SPEED: "
+                f"{len(res['actions'])} runner action(s) ({'; '.join(decision.reasons)})"
+            )
+        elif res["actions"] or agentic_meta["ai_invoked"]:
             log_fn(
                 f"[runners-feedback] state={decision.state.upper()} | "
                 f"agentic_invoked={agentic_meta['ai_invoked']} -> "

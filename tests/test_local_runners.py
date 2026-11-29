@@ -21,6 +21,7 @@ from vanilla.config import (
 )
 from vanilla.installer import build_install_plan
 from vanilla.local_runners import (
+    apply_recovery_hysteresis,
     cheap_model_for,
     compute_optimal_runner_plan,
     render_hourly_runner_schedule,
@@ -277,6 +278,75 @@ def test_event_driven_agentic_autothrottle_triggers_only_on_high_load_with_coold
     )
     assert dec_hot.state == "standstill"
     assert any("safety floor" in r.lower() for r in dec_hot.reasons)
+
+
+def test_instant_brakes_and_hysteresis_gas_pedal_recovery(tmp_path: Path):
+    home = tmp_path / "ghome"
+    cfg = VanillaConfig(
+        project=ProjectConfig(name="demo", path=str(tmp_path)),
+        local_runners=LocalRunnersConfig(enabled=True, runner_count=2, cpus_per_runner=3.0, memory_gb_per_runner=4.0),
+    )
+    cfg.hardware.recommended_test_workers = 6
+    cfg.resource_guard.recovery_stable_sec = 90
+    save_config(cfg, home=home)
+
+    t0 = 1_700_000_000.0
+    busy = ResourceSnapshot(
+        sampled_at="2026-11-29T14:35:00+01:00",
+        cpu_pct=80.0,
+        ram_total_gb=32.0,
+        ram_available_gb=14.0,
+        ram_used_pct=56.0,
+        swap_used_pct=4.0,
+        disk_free_gb=200.0,
+        detected_foreground_apps=["eldenring.exe"],
+    )
+    free = ResourceSnapshot(
+        sampled_at="2026-11-29T14:37:00+01:00",
+        cpu_pct=10.0,
+        ram_total_gb=32.0,
+        ram_available_gb=24.0,
+        ram_used_pct=25.0,
+        swap_used_pct=2.0,
+        disk_free_gb=200.0,
+    )
+
+    # 1. Game starts -> INSTANT BRAKES (0s delay)
+    raw_busy = evaluate_throttle(busy, cfg.resource_guard, base_workers=6)
+    dec1, m1 = apply_recovery_hysteresis(busy, raw_busy, cfg, home=home, now_epoch=t0)
+    assert dec1.state == "standstill"
+    assert m1["gas_pedal_applied"] is False
+
+    # 2. Brief 20s loading-screen dip -> holds standstill, does NOT flap runners back on yet
+    raw_free = evaluate_throttle(free, cfg.resource_guard, base_workers=6)
+    dec2, m2 = apply_recovery_hysteresis(free, raw_free, cfg, home=home, now_epoch=t0 + 20.0)
+    assert dec2.state == "standstill"
+    assert m2["transition"] == "recovery_confirming"
+    assert m2["waiting_recovery_sec"] > 0
+
+    # 3. Still free 95s after recovery started -> PUSHES THE GAS PEDAL BACK TO FULL SPEED!
+    dec3, m3 = apply_recovery_hysteresis(free, raw_free, cfg, home=home, now_epoch=t0 + 115.0)
+    assert dec3.state == "full_speed"
+    assert dec3.recommended_workers == 6
+    assert dec3.allow_gpu_librarian is True
+    assert m3["gas_pedal_applied"] is True
+    assert "gas pedal" in dec3.reasons[0].lower()
+
+    # 4. Sync with Docker immediately re-enables stopped runners (`docker start`) & restores full CPUs
+    cmds: list[list[str]] = []
+
+    def _mock_docker(cmd: list[str]) -> tuple[int, str]:
+        cmds.append(cmd)
+        if cmd[:2] == ["docker", "info"]:
+            return 0, "27.0.3"
+        if cmd[:2] == ["docker", "ps"]:
+            return 0, "vanilla-gha-runner-1\texited\tExited (0) 10m ago"
+        return 0, "ok"
+
+    sync = sync_runners_with_throttle(cfg, dec3, runner_fn=_mock_docker)
+    assert ["docker", "start", "vanilla-gha-runner-1"] in cmds
+    assert ["docker", "update", "--cpus", "3", "vanilla-gha-runner-1"] in cmds
+    assert [a["action"] for a in sync["actions"]] == ["reenable_start", "restore_cpus"]
 
 
 def test_runners_cli_and_mcp_tools(tmp_path: Path, monkeypatch):

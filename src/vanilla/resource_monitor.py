@@ -90,12 +90,15 @@ def manual_pause_file(home: Path | None = None) -> Path:
 
 def set_manual_pause(paused: bool, *, home: Path | None = None) -> Path:
     """Turn manual Gaming / User-Priority Standstill Mode ON or OFF."""
-    p = manual_pause_file(home)
+    resolved = home or vanilla_home()
+    p = manual_pause_file(resolved)
     p.parent.mkdir(parents=True, exist_ok=True)
     if paused:
         p.write_text(f"Paused by user at {clock_now()['local_iso']}\n", encoding="utf-8")
     else:
         p.unlink(missing_ok=True)
+        # Clear recovery hold so manual resume pushes the gas pedal immediately
+        (resolved / "logs" / "throttle-state.json").unlink(missing_ok=True)
     return p
 
 

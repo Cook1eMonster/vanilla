@@ -409,6 +409,7 @@ class ResourceGuardConfig(BaseModel):
     gpu_temp_warn_c: int = Field(default=83, ge=60, le=105)
     min_free_ram_gb: float = Field(default=4.0, ge=0.5, le=64.0)
     cooldown_poll_sec: int = Field(default=30, ge=5, le=300)
+    recovery_stable_sec: int = Field(default=90, ge=0, le=900)  # Hold steady before pushing gas pedal back to full speed
     agentic_autothrottle: bool = True
     agentic_cooldown_min: int = Field(default=60, ge=5, le=1440)
     watched_foreground_apps: list[str] = Field(

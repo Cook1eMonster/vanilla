@@ -230,6 +230,11 @@ def run_lane(
                     decision, _ameta = trigger_agentic_autothrottle(
                         cfg, snap, decision, issues, dry_run=dry_run, home=resolved_home
                     )
+                from vanilla.local_runners import apply_recovery_hysteresis
+
+                decision, rec_meta = apply_recovery_hysteresis(snap, decision, cfg, home=resolved_home)
+                if rec_meta.get("gas_pedal_applied"):
+                    log_fn(f"Auto-throttle GAS PEDAL -> FULL SPEED ({'; '.join(decision.reasons)})")
                 if cfg.local_runners.enabled and cfg.local_runners.throttle_feedback_enabled:
                     from vanilla.local_runners import sync_runners_with_throttle
 
