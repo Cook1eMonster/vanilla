@@ -41,6 +41,7 @@ RELIABLE_SPECS: dict[str, str] = {
     "git": "stable",
     "gh": "stable",
     "uv": "stable",
+    "docker": "stable",
     "openspec": "@fission-ai/openspec@latest",
     "modern-web-guidance": "modern-web-guidance@latest",
     "claude": "@anthropic-ai/claude-code@latest",
@@ -137,23 +138,27 @@ def _pkg_install_cmd(pm: str, component: str) -> tuple[list[str], bool]:
             "git": (["sudo", "apt-get", "install", "-y", "git"], True),
             "gh": (["sudo", "apt-get", "install", "-y", "gh"], True),
             "node": (["sudo", "apt-get", "install", "-y", "nodejs", "npm"], True),
+            "docker": (["sudo", "apt-get", "install", "-y", "docker.io", "docker-compose-plugin"], True),
         },
         "dnf": {
             "git": (["sudo", "dnf", "install", "-y", "git"], True),
             "gh": (["sudo", "dnf", "install", "-y", "gh"], True),
             "node": (["sudo", "dnf", "install", "-y", "nodejs", "npm"], True),
+            "docker": (["sudo", "dnf", "install", "-y", "docker", "docker-compose-plugin"], True),
         },
         "brew": {
             "git": (["brew", "install", "git"], False),
             "gh": (["brew", "install", "gh"], False),
             "node": (["brew", "install", "node@22"], False),
             "uv": (["brew", "install", "uv"], False),
+            "docker": (["brew", "install", "--cask", "docker"], False),
         },
         "winget": {
             "git": (["winget", "install", "--id", "Git.Git", "-e", "--accept-source-agreements"], False),
             "gh": (["winget", "install", "--id", "GitHub.cli", "-e", "--accept-source-agreements"], False),
             "node": (["winget", "install", "--id", "OpenJS.NodeJS.LTS", "-e", "--accept-source-agreements"], False),
             "uv": (["winget", "install", "--id", "astral-sh.uv", "-e", "--accept-source-agreements"], False),
+            "docker": (["winget", "install", "--id", "Docker.DockerDesktop", "-e", "--accept-source-agreements"], False),
         },
     }
     if component == "uv" and pm not in ("brew", "winget"):
@@ -169,6 +174,7 @@ def build_install_plan(
     *,
     desired_agents: list[AgentName] | None = None,
     include_gpu_librarian: bool | None = None,
+    include_docker_runners: bool | None = None,
     package_manager_override: str | None = None,
 ) -> InstallPlan:
     """Create a hardware- and OS-matched install plan for only what is missing."""
@@ -204,6 +210,34 @@ def build_install_plan(
                 optional=optional,
                 requires_elevation=elev,
                 notes="" if cmd or installed else f"Install {comp} manually for package manager '{pm}'.",
+            )
+        )
+
+    # 1b. Docker container runtime for hardware-sized local GitHub Actions runners
+    from vanilla.local_runners import compute_optimal_runner_plan
+
+    docker_installed = _is_installed("docker") or bool(shutil.which("docker"))
+    runner_plan = compute_optimal_runner_plan(hw, docker_installed=docker_installed)
+    want_docker = (
+        include_docker_runners
+        if include_docker_runners is not None
+        else runner_plan.feasible
+    )
+    if want_docker:
+        d_cmd, d_elev = _pkg_install_cmd(pm, "docker")
+        actions.append(
+            InstallAction(
+                component="docker",
+                reason=(
+                    f"Required for {runner_plan.recommended_count} local Docker GitHub Actions runner(s) "
+                    f"({runner_plan.cpus_per_runner:.1f} CPUs / {runner_plan.memory_gb_per_runner:.0f} GB RAM each, auto-throttled)"
+                ),
+                version_spec=RELIABLE_SPECS["docker"],
+                command=d_cmd,
+                already_installed=docker_installed,
+                optional=False,
+                requires_elevation=d_elev,
+                notes="" if d_cmd or docker_installed else f"Install Docker Desktop / Docker Engine manually for '{pm}'.",
             )
         )
 

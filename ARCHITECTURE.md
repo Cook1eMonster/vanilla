@@ -10,7 +10,8 @@ src/vanilla/
 ├── discovery.py          Read-only OS/CLI environment probe, full CPU/GPU/RAM/Disk discovery, repo maturity scanner
 ├── benchmark.py          Fast (<1s) Swiss-clock Librarian feasibility benchmark (FTS5, GPU/CPU vector scoring, disk I/O -> optimal non-degrading profile)
 ├── resource_monitor.py   Built-in Task Manager, GPU/CPU/RAM Auto-Throttle (Gaming Mode standstill), and runaway-process/thermal diagnostics
-├── installer.py          Hardware-tiered software provisioner (OS pkg mgr, CUDA wheel matching, pinned reliable specs, MCP merge)
+├── local_runners.py      Hardware-sized local Docker GitHub Actions runners (`vanilla.managed=true`) wired into the Resource Monitor auto-throttle feedback loop
+├── installer.py          Hardware-tiered software provisioner (OS pkg mgr, Docker install, CUDA wheel matching, pinned reliable specs, MCP merge)
 ├── agents/
 │   ├── base.py           AgentBackend protocol, RunMode (headless/interactive/read_only), CHAIN-STOP & rate-limit detection
 │   ├── claude.py         Claude Code CLI adapter (auto/dontAsk/remote-control/MCP flags)

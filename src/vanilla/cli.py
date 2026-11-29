@@ -51,6 +51,15 @@ from vanilla.discovery import discover_environment, discover_hardware
 from vanilla.factory_runner import run_factory_go, save_project_blueprint
 from vanilla.installer import build_install_plan, execute_install_plan, merge_mcp_into_settings
 from vanilla.lanes import check_lane_alerts, lane_status, run_lane
+from vanilla.local_runners import (
+    compute_optimal_runner_plan,
+    inspect_docker_status,
+    local_runners_config_from_plan,
+    run_runner_feedback_loop,
+    sizing_plan_to_dict,
+    sync_runners_with_throttle,
+    write_runners_compose,
+)
 from vanilla.mcp_server import serve_mcp
 from vanilla.metrics import metrics_db_path, scan_claude_project_sessions, summarize_metrics
 from vanilla.observer import (
@@ -119,6 +128,7 @@ mcp_app = typer.Typer(help="Run Vanilla's MCP server (Clock, Calculator, Librari
 tools_app = typer.Typer(help="Direct terminal access to Clock, Calculator, and Librarian.")
 safety_app = typer.Typer(help="Accidental-harm protection: scan for leaked API keys, private keys, tracked .env & personal emails.")
 resources_app = typer.Typer(help="Resource Monitor, Auto-Throttle (Gaming Mode) & Task-Manager diagnostics.")
+runners_app = typer.Typer(help="Local Docker GitHub Actions runners: hardware sizing, compose generator & auto-throttle feedback loop.")
 improve_app = typer.Typer(help="User improvement requests and autonomous observer proposals.")
 
 app.add_typer(lanes_app, name="lanes")
@@ -134,6 +144,7 @@ app.add_typer(mcp_app, name="mcp")
 app.add_typer(tools_app, name="tools")
 app.add_typer(safety_app, name="safety")
 app.add_typer(resources_app, name="resources")
+app.add_typer(runners_app, name="runners")
 app.add_typer(improve_app, name="improve")
 
 console = Console()
@@ -542,17 +553,108 @@ def cmd_resources_diagnose() -> None:
 
 @resources_app.command("pause")
 def cmd_resources_pause() -> None:
-    """Instantly put all Vanilla background lanes & GPU usage into Gaming/User-Priority Standstill."""
+    """Instantly put all Vanilla background lanes, GPU usage & local Docker runners into Gaming/User-Priority Standstill."""
     p = set_manual_pause(True)
+    cfg = load_config()
+    if cfg.local_runners.enabled and cfg.local_runners.throttle_feedback_enabled:
+        snap = sample_system_resources(cfg.resource_guard)
+        dec = evaluate_throttle(snap, cfg.resource_guard, base_workers=cfg.hardware.recommended_test_workers)
+        sync_runners_with_throttle(cfg, dec)
     console.print(f"[yellow]Vanilla set to STANDSTILL (Gaming Mode ON).[/yellow] Marker: {p}")
     console.print("Run `vanilla resources resume` whenever you're done gaming.")
 
 
 @resources_app.command("resume")
 def cmd_resources_resume() -> None:
-    """Resume normal Vanilla Auto-Throttle operation after manual Gaming/User-Priority pause."""
+    """Resume normal Vanilla Auto-Throttle operation (lanes & local Docker runners) after manual pause."""
     set_manual_pause(False)
-    console.print("[green]Manual pause cleared — Vanilla lanes may resume automatically.[/green]")
+    cfg = load_config()
+    if cfg.local_runners.enabled and cfg.local_runners.throttle_feedback_enabled:
+        snap = sample_system_resources(cfg.resource_guard)
+        dec = evaluate_throttle(snap, cfg.resource_guard, base_workers=cfg.hardware.recommended_test_workers)
+        sync_runners_with_throttle(cfg, dec)
+    console.print("[green]Manual pause cleared — Vanilla lanes & local Docker runners may resume automatically.[/green]")
+
+
+@runners_app.command("plan")
+def cmd_runners_plan(
+    save: bool = typer.Option(False, "--save", help="Save hardware-optimal runner sizing into `~/.vanilla/config.yaml` and write docker-compose.yml."),
+    as_json: bool = typer.Option(False, "--json", help="Print raw JSON plan."),
+) -> None:
+    """Compute hardware-optimal local Docker GitHub Actions runner count, CPU/RAM caps, and Docker status."""
+    cfg = load_config()
+    hw = discover_hardware(run_benchmark=False)
+    docker_st = inspect_docker_status()
+    plan = compute_optimal_runner_plan(
+        hw,
+        docker_installed=docker_st.installed,
+        docker_daemon_running=docker_st.daemon_running,
+    )
+    if save:
+        cfg.local_runners = local_runners_config_from_plan(plan, enabled=plan.feasible)
+        if plan.feasible:
+            cfg.accountant.self_hosted_runners = True
+        save_config(cfg)
+        if cfg.local_runners.enabled:
+            write_runners_compose(cfg)
+
+    if as_json:
+        console.print_json(json.dumps(sizing_plan_to_dict(plan)))
+        return
+
+    table = Table(title="Vanilla Local Docker GitHub Actions Runner Plan")
+    table.add_column("Setting", style="bold cyan")
+    table.add_column("Value")
+    table.add_row("Feasible on this host", "[green]YES[/green]" if plan.feasible else "[yellow]NO[/yellow]")
+    table.add_row("Optimal runner count", str(plan.recommended_count))
+    table.add_row("CPUs per runner", f"{plan.cpus_per_runner:.1f}")
+    table.add_row("RAM limit per runner", f"{plan.memory_gb_per_runner:.1f} GB")
+    table.add_row("Docker CLI / Daemon", f"CLI={'OK' if docker_st.installed else 'MISSING'} | Daemon={'RUNNING' if docker_st.daemon_running else 'stopped/offline'}")
+    table.add_row("Managed Vanilla containers", str(len(docker_st.managed_containers)))
+    console.print(table)
+    console.print(f"[bold]Rationale:[/bold] {plan.reason}")
+    if not docker_st.installed and plan.feasible:
+        console.print("[yellow]Docker is not installed yet.[/yellow] Run `vanilla setup --apply` to install Docker automatically.")
+
+
+@runners_app.command("generate")
+def cmd_runners_generate() -> None:
+    """Write `~/.vanilla/generated/runners/docker-compose.yml` from your hardware-sized runner config."""
+    cfg = load_config()
+    if cfg.local_runners.runner_count == 0:
+        hw = discover_hardware(run_benchmark=False)
+        plan = compute_optimal_runner_plan(hw)
+        cfg.local_runners = local_runners_config_from_plan(plan, enabled=plan.feasible)
+    out = write_runners_compose(cfg)
+    console.print(f"[green]Local Docker runner compose file written:[/green] {out}")
+    console.print("Export `GITHUB_RUNNER_TOKEN` and run: `docker compose -f " + str(out) + " up -d`")
+
+
+@runners_app.command("sync")
+def cmd_runners_sync(
+    dry_run: bool = typer.Option(False, "--dry-run", help="Preview docker pause/unpause/update commands without executing."),
+) -> None:
+    """Run one Resource Monitor -> Docker Runners auto-throttle feedback cycle."""
+    cfg = load_config()
+    res = run_runner_feedback_loop(cfg, once=True, dry_run=dry_run, log_fn=console.print)
+    console.print_json(json.dumps(res))
+
+
+@runners_app.command("watch")
+def cmd_runners_watch(
+    every: int = typer.Option(15, "--every", help="Feedback polling interval in seconds."),
+    once: bool = typer.Option(False, "--once", help="Run one cycle and exit."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Preview commands without executing."),
+) -> None:
+    """Run the continuous Resource Monitor <-> Local Docker Runners auto-throttle feedback daemon."""
+    cfg = load_config()
+    console.print(
+        f"[bold cyan]Starting Resource Monitor <-> Local Docker Runners feedback loop[/bold cyan] (every {every}s, Ctrl+C to stop)..."
+    )
+    try:
+        run_runner_feedback_loop(cfg, once=once, every_sec=every, dry_run=dry_run, log_fn=console.print)
+    except KeyboardInterrupt:
+        console.print("[green]Runner auto-throttle feedback loop stopped.[/green]")
 
 
 @skills_app.command("list")

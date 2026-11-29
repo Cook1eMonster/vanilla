@@ -34,6 +34,12 @@ from vanilla.design_canvas import (
 )
 from vanilla.discovery import discover_hardware
 from vanilla.factory_runner import save_project_blueprint
+from vanilla.local_runners import (
+    compute_optimal_runner_plan,
+    inspect_docker_status,
+    sizing_plan_to_dict,
+    sync_runners_with_throttle,
+)
 from vanilla.metrics import metrics_db_path, record_tool_call, summarize_metrics
 from vanilla.observer import add_improvement, ledger_db_path, list_improvements, observe_workflow
 from vanilla.ops import inspect_production_ops, run_maintenance_check, setup_ops_service
@@ -643,6 +649,35 @@ def build_mcp_server(cfg: VanillaConfig | None = None, home: Path | None = None)
         issues = diagnose_system_issues(snap, config.resource_guard)
         _track("system_diagnose", "issues", len(issues), t0)
         return json.dumps([i.__dict__ for i in issues], indent=2)
+
+    @mcp.tool(
+        description="Compute hardware-optimal local Docker GitHub Actions runner count, CPU/RAM container limits, and Docker availability."
+    )
+    def runners_plan() -> str:
+        t0 = time.monotonic()
+        hw = discover_hardware(run_benchmark=False)
+        docker_st = inspect_docker_status()
+        plan = compute_optimal_runner_plan(
+            hw,
+            docker_installed=docker_st.installed,
+            docker_daemon_running=docker_st.daemon_running,
+        )
+        _track("runners_plan", str(plan.recommended_count), 1, t0)
+        return json.dumps(sizing_plan_to_dict(plan), indent=2)
+
+    @mcp.tool(
+        description="Run one closed-loop Resource Monitor -> Local Docker Runners auto-throttle sync (pauses Vanilla runners when gaming/busy, throttles CPUs on high load, unpauses when PC is free)."
+    )
+    def runners_sync_throttle(dry_run: bool = True) -> str:
+        t0 = time.monotonic()
+        anchor = Path(config.project.path) if (config.project and Path(config.project.path).is_dir()) else Path.cwd()
+        snap = sample_system_resources(config.resource_guard, disk_path=anchor, home=resolved_home)
+        decision = evaluate_throttle(
+            snap, config.resource_guard, base_workers=config.hardware.recommended_test_workers
+        )
+        res = sync_runners_with_throttle(config, decision, dry_run=dry_run)
+        _track("runners_sync_throttle", decision.state, len(res["actions"]), t0)
+        return json.dumps(res, indent=2)
 
     @mcp.tool(description="Analyze recent light metrics and propose concrete workflow improvements.")
     def workflow_observe(days: int = 14) -> str:

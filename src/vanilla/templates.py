@@ -189,16 +189,22 @@ def render_queue_template(lane: LaneConfig, base_branch: str) -> str:
     )
 
 
-def render_github_ci_workflow(stack: list[str], default_branch: str = "main") -> str:
+def render_github_ci_workflow(
+    stack: list[str],
+    default_branch: str = "main",
+    *,
+    self_hosted_labels: list[str] | None = None,
+) -> str:
     """Generate a clean, reliable starter GitHub Actions CI workflow tailored to the project stack."""
     has_python = "python" in stack
     has_node = "node/ts" in stack or "typescript" in stack
+    runs_on = f"[{', '.join(self_hosted_labels)}]" if self_hosted_labels else "ubuntu-latest"
 
     jobs: list[str] = []
     if has_python or not has_node:
         jobs.append(
             "  python-checks:\n"
-            "    runs-on: ubuntu-latest\n"
+            f"    runs-on: {runs_on}\n"
             "    steps:\n"
             "      - uses: actions/checkout@v4\n"
             "      - uses: astral-sh/setup-uv@v5\n"
@@ -209,7 +215,7 @@ def render_github_ci_workflow(stack: list[str], default_branch: str = "main") ->
     if has_node:
         jobs.append(
             "  node-checks:\n"
-            "    runs-on: ubuntu-latest\n"
+            f"    runs-on: {runs_on}\n"
             "    steps:\n"
             "      - uses: actions/checkout@v4\n"
             "      - uses: actions/setup-node@v4\n"
@@ -378,10 +384,19 @@ def apply_generated_files(cfg: VanillaConfig, home: Path | None = None) -> list[
         ci_dir.mkdir(parents=True, exist_ok=True)
         ci_file = ci_dir / "ci.yml"
         ci_file.write_text(
-            render_github_ci_workflow(cfg.project.stack, cfg.project.default_branch),
+            render_github_ci_workflow(
+                cfg.project.stack,
+                cfg.project.default_branch,
+                self_hosted_labels=cfg.local_runners.labels if cfg.local_runners.enabled else None,
+            ),
             encoding="utf-8",
         )
         written.append(ci_file)
+
+    if cfg.local_runners.enabled and cfg.local_runners.runner_count > 0:
+        from vanilla.local_runners import write_runners_compose
+
+        written.append(write_runners_compose(cfg, home=root))
 
     if cfg.project and cfg.lanes:
         q_dir = gen_dir / "queues"

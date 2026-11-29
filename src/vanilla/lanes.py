@@ -222,6 +222,10 @@ def run_lane(
             while True:
                 snap = sample_system_resources(cfg.resource_guard, disk_path=folder, home=resolved_home)
                 decision = evaluate_throttle(snap, cfg.resource_guard, base_workers=workers)
+                if cfg.local_runners.enabled and cfg.local_runners.throttle_feedback_enabled:
+                    from vanilla.local_runners import sync_runners_with_throttle
+
+                    sync_runners_with_throttle(cfg, decision, dry_run=dry_run)
                 if decision.state == "standstill":
                     why = "; ".join(decision.reasons)
                     if dry_run:

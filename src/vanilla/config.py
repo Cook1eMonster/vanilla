@@ -436,6 +436,20 @@ class ResourceGuardConfig(BaseModel):
     )
 
 
+class LocalRunnersConfig(BaseModel):
+    """Hardware-sized local Docker GitHub Actions runners wired to Resource Monitor auto-throttle."""
+
+    enabled: bool = False
+    runner_count: int = Field(default=1, ge=0, le=6)
+    cpus_per_runner: float = Field(default=2.0, ge=0.5, le=16.0)
+    memory_gb_per_runner: float = Field(default=4.0, ge=1.0, le=32.0)
+    docker_image: str = "myoung34/github-runner:latest"
+    container_prefix: str = "vanilla-gha-runner"
+    labels: list[str] = Field(default_factory=lambda: ["self-hosted", "vanilla-local"])
+    ephemeral: bool = True
+    throttle_feedback_enabled: bool = True
+
+
 class UserProfile(BaseModel):
     owner_name: str = ""
     about: str = ""
@@ -463,6 +477,7 @@ class VanillaConfig(BaseModel):
     accountant: AccountantConfig = Field(default_factory=AccountantConfig)
     metrics: MetricsConfig = Field(default_factory=MetricsConfig)
     resource_guard: ResourceGuardConfig = Field(default_factory=ResourceGuardConfig)
+    local_runners: LocalRunnersConfig = Field(default_factory=LocalRunnersConfig)
 
     def get_lane(self, name: str) -> LaneConfig | None:
         for lane in self.lanes:

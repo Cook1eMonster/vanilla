@@ -35,6 +35,7 @@ from vanilla.config import (
     ExperienceLevel,
     HardwareProfile,
     LaneConfig,
+    LocalRunnersConfig,
     MetricsConfig,
     ProjectConfig,
     ProjectType,
@@ -51,6 +52,11 @@ from vanilla.config import (
 from vanilla.credentials import credential_guide, detect_provider_credentials, save_api_key
 from vanilla.discovery import discover_environment, discover_hardware, inspect_repository
 from vanilla.installer import HardwareTier, build_install_plan, execute_install_plan
+from vanilla.local_runners import (
+    compute_optimal_runner_plan,
+    inspect_docker_status,
+    local_runners_config_from_plan,
+)
 from vanilla.onboarding.explainer import answer_onboarding_question, step_blurb
 from vanilla.onboarding.state import (
     ONBOARDING_STEPS,
@@ -444,12 +450,25 @@ def build_onboarding_graph(
                 f"Disk {b.disk_io_mb_s:.0f} MB/s\n"
                 f"Optimal Librarian profile: {b.recommended_profile.value} — {b.rationale}"
             )
+        docker_st = inspect_docker_status()
+        runner_plan = compute_optimal_runner_plan(
+            hw,
+            docker_installed=docker_st.installed,
+            docker_daemon_running=docker_st.daemon_running,
+        )
+        runner_line = (
+            f"\nLocal Docker GHA Runners: {runner_plan.recommended_count} runner(s) "
+            f"({runner_plan.cpus_per_runner:.1f} CPUs / {runner_plan.memory_gb_per_runner:.0f} GB RAM each, "
+            f"Docker={'OK' if docker_st.installed else 'missing -> will offer install'})"
+            if runner_plan.feasible
+            else f"\nLocal Docker GHA Runners: 0 ({runner_plan.reason})"
+        )
         prompter.show_info(
             f"CPU: {hw.cpu_model} ({hw.cpu_physical_cores}C/{hw.cpu_logical_cores}T)\n"
             f"RAM: {hw.ram_available_gb:.1f}/{hw.ram_total_gb:.1f} GB free | Disk: {hw.disk_free_gb:.1f}/{hw.disk_total_gb:.1f} GB free\n"
             f"GPU: {gpu_txt}\n"
             f"Safe sizing: up to {hw.recommended_max_lanes} lane(s), {hw.recommended_test_workers} test worker(s)/lane."
-            f"{bench_lines}"
+            f"{bench_lines}{runner_line}"
         )
         return {
             "hardware": hw.model_dump(mode="json"),
@@ -600,12 +619,30 @@ def build_onboarding_graph(
         if not existing_ci:
             write_ci = prompter.ask_confirm("Create a starter `.github/workflows/ci.yml`?", default=False, step=step)
 
+        hw = HardwareProfile.model_validate(state["hardware"])
+        docker_st = inspect_docker_status()
+        runner_plan = compute_optimal_runner_plan(
+            hw,
+            docker_installed=docker_st.installed,
+            docker_daemon_running=docker_st.daemon_running,
+        )
+        use_local_runners = False
+        if runner_plan.feasible:
+            use_local_runners = prompter.ask_confirm(
+                f"Enable {runner_plan.recommended_count} hardware-sized local Docker GitHub Actions runner(s) "
+                f"({runner_plan.cpus_per_runner:.1f} CPUs / {runner_plan.memory_gb_per_runner:.0f} GB RAM each, auto-throttled when gaming)?",
+                default=True,
+                step=step,
+            )
+        local_runners_cfg = local_runners_config_from_plan(runner_plan, enabled=use_local_runners)
+
         return {
             "github_cicd": {
                 "gh_logged_in": gh_logged_in,
                 "gh_account": gh_account,
                 "existing_workflows": [p.name for p in existing_ci],
                 "write_starter_ci": write_ci,
+                "local_runners": local_runners_cfg.model_dump(mode="json"),
             },
             "current_step": step,
             "completed_steps": mark_completed(state, step),
@@ -707,7 +744,12 @@ def build_onboarding_graph(
                         )
                     )
 
-        self_hosted = prompter.ask_confirm("Use self-hosted GitHub Actions runners ($0/min)?", default=False, step=step)
+        default_self_hosted = bool(((state.get("github_cicd") or {}).get("local_runners") or {}).get("enabled", False))
+        self_hosted = prompter.ask_confirm(
+            "Use self-hosted GitHub Actions runners ($0/min)?",
+            default=default_self_hosted,
+            step=step,
+        )
         acct = AccountantConfig(
             enabled=True,
             currency=currency,
@@ -824,6 +866,7 @@ def build_onboarding_graph(
         level = _level_of(state)
         prompter.show_panel("Step 14/14 — Review & Apply", step_blurb(step, level))
 
+        local_runners_data = (state.get("github_cicd") or {}).get("local_runners") or {}
         cfg = VanillaConfig(
             onboarded=True,
             user=UserProfile.model_validate(state["user_profile"]),
@@ -836,6 +879,7 @@ def build_onboarding_graph(
             researcher=ResearcherConfig.model_validate(state.get("researcher") or {}),
             accountant=AccountantConfig.model_validate(state.get("accountant") or {}),
             metrics=MetricsConfig.model_validate(state["metrics"]),
+            local_runners=LocalRunnersConfig.model_validate(local_runners_data),
         )
         prompter.show_info(
             f"Level: {cfg.user.experience_level.value} | Primary AI: {cfg.user.primary_agent.value} "
@@ -856,7 +900,11 @@ def build_onboarding_graph(
             wf.parent.mkdir(parents=True, exist_ok=True)
             if not wf.exists():
                 wf.write_text(
-                    render_github_ci_workflow(cfg.project.stack, cfg.project.default_branch),
+                    render_github_ci_workflow(
+                        cfg.project.stack,
+                        cfg.project.default_branch,
+                        self_hosted_labels=cfg.local_runners.labels if cfg.local_runners.enabled else None,
+                    ),
                     encoding="utf-8",
                 )
                 generated.append(wf)

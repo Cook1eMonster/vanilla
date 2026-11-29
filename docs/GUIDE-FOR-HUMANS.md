@@ -48,7 +48,9 @@ Or during `vanilla onboard`, type **`? what is sentry`** at any prompt.
      ```bash
      vanilla benchmark --save       # test your CPU/GPU/disk speed & pick the sharpest Librarian stack
      vanilla top                    # built-in Task Manager: CPU, RAM, GPU, top processes & PC diagnostics
-     vanilla resources pause        # instant Gaming Mode standstill (also triggers automatically when a game runs!)
+     vanilla runners plan --save    # size local Docker GitHub Actions runners for your PC ($0 CI bills)
+     vanilla runners watch          # live feedback loop: auto-pauses Docker runners whenever you game
+     vanilla resources pause        # instant Gaming Mode standstill (pauses lanes + Docker runners)
      vanilla resources resume       # let background lanes resume when you're done gaming
      vanilla maintain               # check disk, RAM, GPU, Docker, CLIs, Librarian shelves
      vanilla maintain --apply       # safely refresh indexes and reference shelves
