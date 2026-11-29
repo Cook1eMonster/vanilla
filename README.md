@@ -12,6 +12,9 @@ Vanilla wraps your AI coding agents (`claude`, `gemini`, and Antigravity) around
   - **The Accountant** — tracks GitHub Actions minutes (hosted vs self-hosted), measured AI token usage, weekly subscription allowances (Claude & Gemini), fixed subscriptions, monthly budget, current month's spend, and projected month-end expenses.
   - **The CEO** — reviews the weekly Librarian, Researcher, and Accountant reports + hardcoded self-audit gaps, hard-capped in Python at **<=2 clarification retours**, drafts long-term structural solutions (not band-aids), and hands goals over to the Coordinator.
   - **The Coordinator** — interactive session with a compact `<=100`-line clock-stamped state file, task sizing (20%–40% context window target), collision checks, and weekly read-only Executive Briefs.
+- **Vanilla Studio ("Home Page") + Background Coordinator (Zero Context Rot)** — `vanilla home` opens your creative terminal where ideas are explored with the Researcher and Product Designer, then compiled into clean **OpenSpec** (`proposal.md` + atomic 20%–40% `tasks.md`) and dropped into the background Coordinator's inbox (`vanilla coordinator inbox`). The Coordinator never mixes brainstorming with lane execution.
+- **Token-Economical Dynamic Skill Switching & Marketplace Discovery** — treats your Claude & Gemini weekly allowance as a precious resource: `software-engineer` is always loaded as a tiny core skill, `vanilla skills route` activates only the 1–2 relevant skills on demand, and `vanilla skills search` discovers new skills across Anthropic's and Google's marketplaces.
+- **20%–40% Context Auto-Management & Seamless Fresh-Window Rotation** — `vanilla context check` monitors load against the 20%–40% sweet spot; `vanilla context rotate` saves a `<=80`-line handoff capsule so `vanilla home --resume` opens a fresh low-context window seamlessly without losing state.
 - **Mature-Project Ops & Hardware Upkeep Autopilot** — `vanilla ops status|setup` lets your agents wire up **Dependabot**, **CI/CD**, **Sentry** (crash radar), **Resend** (app email), and **Domain/DNS/HTTPS** while keeping billing and legal ownership safely in your hands; `vanilla maintain` checks disk, RAM, GPU, Docker leftovers, CLI health, and Librarian shelves in one command.
 - **Plain-English Glossary (`vanilla explain`)** — explains scary terms (`terminal`, `git`, `github`, `pull request`, `ci/cd`, `sentry`, `resend`, `dns`, `mcp`, `openspec`, etc.) in plain English anytime.
 - **Instant Claude ↔ Gemini Switching & Allowance Failover** — switch primary CLI or any lane anytime (`vanilla switch gemini` / `vanilla switch claude`), with optional automatic failover in build lanes when one provider runs out of allowance.
@@ -77,6 +80,16 @@ Vanilla uses a compiled LangGraph `StateGraph` with SQLite checkpointing (`~/.va
 ## Core Commands
 
 ```bash
+# Studio Home Page, Context Rotation & Dynamic Skills
+vanilla home [--topic "..."] [--resume] [--agent claude|gemini]
+vanilla studio handoff my-feature "My Feature" --summary "..." --task "Task 1" --write-to-repo
+vanilla coordinator inbox [--status pending]
+vanilla skills list
+vanilla skills route "fix dialog popover css"
+vanilla skills search "postgres migrations"
+vanilla context check [--tokens 380000]
+vanilla context rotate studio --goal "..." --next "..."
+
 # Plain-English help, hardware upkeep & mature-project ops autopilot
 vanilla explain [term]
 vanilla maintain [--apply]

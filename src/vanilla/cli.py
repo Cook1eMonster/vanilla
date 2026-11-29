@@ -29,6 +29,11 @@ from vanilla.config import (
     save_config,
     vanilla_home,
 )
+from vanilla.context_manager import (
+    check_live_folder_context,
+    evaluate_context_load,
+    save_handoff_capsule,
+)
 from vanilla.coordinator import save_coordinator_state, start_coordinator
 from vanilla.credentials import credential_guide, detect_provider_credentials, save_api_key
 from vanilla.discovery import discover_environment, discover_hardware
@@ -59,6 +64,18 @@ from vanilla.routines import (
     run_weekly_ceo,
     run_weekly_research,
 )
+from vanilla.skills_manager import (
+    list_builtin_skills,
+    render_active_skills_block,
+    route_skills_for_task,
+    search_skill_marketplaces,
+)
+from vanilla.studio import (
+    create_openspec_handoff,
+    list_coordinator_inbox,
+    start_studio,
+    update_inbox_ticket,
+)
 from vanilla.templates import apply_generated_files, render_queue_template
 from vanilla.tools.calculator import calculate
 from vanilla.tools.clock import clock_diff, clock_now
@@ -74,7 +91,10 @@ coord_app = typer.Typer(help="Interactive Coordinator session & state management
 routine_app = typer.Typer(help="4-step weekly routine: Head Librarian -> Researcher -> Accountant -> Site Check.")
 account_app = typer.Typer(help="The Accountant: budgets, subscriptions, Actions minutes, token costs & allowances.")
 ops_app = typer.Typer(help="Production Ops Autopilot: CI, Dependabot, Sentry, Resend, and Domain/HTTPS setup.")
-mcp_app = typer.Typer(help="Run Vanilla's MCP server (Clock, Calculator, Librarian, Researcher, Accountant, Ops, Metrics).")
+studio_app = typer.Typer(help="Vanilla Studio (Home Page): explore ideas and hand off OpenSpecs to Coordinator.")
+skills_app = typer.Typer(help="Dynamic skill router (`software-engineer` always loaded) & Anthropic/Google marketplace search.")
+context_app = typer.Typer(help="20%-40% context window auto-manager and seamless fresh-window handoff capsules.")
+mcp_app = typer.Typer(help="Run Vanilla's MCP server (Clock, Calculator, Librarian, Researcher, Accountant, Ops, Studio, Skills, Context).")
 tools_app = typer.Typer(help="Direct terminal access to Clock, Calculator, and Librarian.")
 improve_app = typer.Typer(help="User improvement requests and autonomous observer proposals.")
 
@@ -83,11 +103,120 @@ app.add_typer(coord_app, name="coordinator")
 app.add_typer(routine_app, name="routine")
 app.add_typer(account_app, name="account")
 app.add_typer(ops_app, name="ops")
+app.add_typer(studio_app, name="studio")
+app.add_typer(skills_app, name="skills")
+app.add_typer(context_app, name="context")
 app.add_typer(mcp_app, name="mcp")
 app.add_typer(tools_app, name="tools")
 app.add_typer(improve_app, name="improve")
 
 console = Console()
+
+
+@app.command("home")
+def cmd_home(
+    topic: str = typer.Option("", "--topic", "-t", help="Optional starting idea or question."),
+    resume: bool = typer.Option(
+        False, "--resume", "-r", help="Seamlessly resume from the latest <=80-line Studio handoff capsule in a fresh window."
+    ),
+    agent: AgentName | None = typer.Option(None, "--agent", help="claude or gemini (default: primary)."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Print launch command without starting."),
+) -> None:
+    """Open Vanilla Studio — your creative Home Page terminal (keeps Coordinator clean in the background)."""
+    cfg = load_config()
+    code, cmd = start_studio(cfg, agent_override=agent, topic=topic, resume=resume, dry_run=dry_run)
+    if dry_run:
+        console.print(" ".join(cmd))
+    raise typer.Exit(code=code)
+
+
+@studio_app.command("handoff")
+def cmd_studio_handoff(
+    slug: str = typer.Argument(..., help="Short OpenSpec change slug (e.g. 'dark-mode-toggle')."),
+    title: str = typer.Argument(..., help="Plain-language title of the agreed feature/fix."),
+    summary: str = typer.Option(..., "--summary", "-s", help="Why & goal in plain language."),
+    task: list[str] = typer.Option([], "--task", "-t", help="Atomic 20%-40% task (repeat for multiple tasks)."),
+    non_goal: list[str] = typer.Option([], "--non-goal", help="Optional guardrail / non-goal."),
+    write_to_repo: bool = typer.Option(
+        False, "--write-to-repo", help="Also write proposal.md & tasks.md directly into openspec/changes/<slug>/."
+    ),
+) -> None:
+    """Compile an agreed idea into OpenSpec and drop it into the background Coordinator's inbox."""
+    cfg = load_config()
+    ticket = create_openspec_handoff(
+        cfg,
+        slug=slug,
+        title=title,
+        summary=summary,
+        tasks=task or [f"Implement {title} with tests"],
+        non_goals=non_goal,
+        write_to_repo=write_to_repo,
+    )
+    console.print(f"[green]OpenSpec handoff queued for Coordinator:[/green] {ticket['id']}")
+    console.print(f"  Proposal: {ticket['proposal_path']}")
+    console.print(f"  Tasks:    {ticket['tasks_path']}")
+
+
+@skills_app.command("list")
+def cmd_skills_list() -> None:
+    """List built-in skills (`software-engineer` is always loaded; others switch dynamically)."""
+    table = Table(title="Vanilla Skills (Token-Economical Routing)")
+    table.add_column("Skill", style="bold cyan")
+    table.add_column("Mode")
+    table.add_column("Token Budget")
+    table.add_column("Purpose")
+    for sk in list_builtin_skills():
+        mode = "[green]ALWAYS[/green]" if sk["always_loaded"] else "[dim]dynamic[/dim]"
+        table.add_row(sk["name"], mode, sk["token_budget_hint"], sk["summary"])
+    console.print(table)
+
+
+@skills_app.command("route")
+def cmd_skills_route(
+    task: str = typer.Argument(..., help="Describe the current task to preview active skills."),
+) -> None:
+    """Show the exact token-economical skills activated for a task (`software-engineer` + top 1-2 matches)."""
+    active = route_skills_for_task(task)
+    console.print(render_active_skills_block(active))
+
+
+@skills_app.command("search")
+def cmd_skills_search(
+    query: str = typer.Argument(..., help="Capability to search on Anthropic & Google skill marketplaces."),
+) -> None:
+    """Search Anthropic's Claude skill marketplace and Google's Gemini CLI skill/extension catalogs."""
+    cfg = load_config()
+    res = search_skill_marketplaces(query, cfg=cfg)
+    console.print_json(json.dumps(res))
+
+
+@context_app.command("check")
+def cmd_context_check(
+    tokens: int | None = typer.Option(None, "--tokens", help="Check a specific token count (omit to scan live session)."),
+    model: str | None = typer.Option(None, "--model", help="Model key (e.g. claude, gemini)."),
+) -> None:
+    """Check whether context sits inside the 20%-40% sweet spot or needs seamless fresh-window rotation."""
+    cfg = load_config()
+    if tokens is not None:
+        st = evaluate_context_load(cfg, tokens, model_key=model)
+        console.print_json(json.dumps(st.__dict__))
+        return
+    folder = cfg.project.path if cfg.project else str(Path.cwd())
+    res = check_live_folder_context(cfg, folder, model_key=model)
+    console.print_json(json.dumps(res))
+
+
+@context_app.command("rotate")
+def cmd_context_rotate(
+    role: str = typer.Argument("studio", help="Session role: studio or coordinator."),
+    goal: str = typer.Option(..., "--goal", "-g", help="Current goal."),
+    next_step: str = typer.Option(..., "--next", "-n", help="Exact next step for the fresh window."),
+    decision: list[str] = typer.Option([], "--decision", "-d", help="Decision already made (repeatable)."),
+) -> None:
+    """Save a compact <=80-line handoff capsule to seamlessly resume in a fresh low-context window."""
+    path = save_handoff_capsule(role=role, goal=goal, decisions=decision, next_step=next_step)
+    console.print(f"[green]Handoff capsule saved:[/green] {path}")
+    console.print(f"Resume cleanly in a fresh window: [bold]vanilla {'home --resume' if role == 'studio' else 'coordinator start'}[/bold]")
 
 
 @app.command("version")
@@ -681,6 +810,39 @@ def cmd_coord_start(
     if dry_run:
         console.print(" ".join(cmd))
     raise typer.Exit(code=code)
+
+
+@coord_app.command("inbox")
+def cmd_coord_inbox(
+    status: str | None = typer.Option(None, "--status", help="Filter: pending | queued | done | dismissed"),
+) -> None:
+    """List structured OpenSpec handoffs waiting from Vanilla Studio."""
+    tickets = list_coordinator_inbox(status=status)
+    if not tickets:
+        console.print("[dim]Coordinator inbox is empty.[/dim]")
+        return
+    table = Table(title="Coordinator OpenSpec Inbox (from Studio)")
+    table.add_column("Ticket ID", style="bold cyan")
+    table.add_column("Status")
+    table.add_column("Title")
+    table.add_column("Tasks", justify="right")
+    for t in tickets:
+        table.add_row(t["id"], t["status"], t["title"], str(len(t.get("tasks") or [])))
+    console.print(table)
+
+
+@coord_app.command("mark")
+def cmd_coord_mark(
+    ticket_id: str = typer.Argument(..., help="Inbox ticket ID."),
+    status: str = typer.Argument(..., help="New status: pending | queued | done | dismissed"),
+) -> None:
+    """Update the status of an OpenSpec handoff ticket in Coordinator's inbox."""
+    try:
+        updated = update_inbox_ticket(ticket_id, status)
+    except Exception as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[green]Ticket {updated['id']} -> {updated['status']}[/green]")
 
 
 @coord_app.command("save-state")

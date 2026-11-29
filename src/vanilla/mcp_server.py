@@ -22,10 +22,17 @@ from vanilla.accountant import (
     render_accounting_markdown,
 )
 from vanilla.config import VanillaConfig, load_config, vanilla_home
+from vanilla.context_manager import evaluate_context_load, save_handoff_capsule
 from vanilla.metrics import metrics_db_path, record_tool_call, summarize_metrics
 from vanilla.observer import add_improvement, ledger_db_path, list_improvements, observe_workflow
 from vanilla.ops import inspect_production_ops, run_maintenance_check, setup_ops_service
 from vanilla.researcher import ResearchDomain, build_research_strategy, run_research
+from vanilla.skills_manager import (
+    render_active_skills_block,
+    route_skills_for_task,
+    search_skill_marketplaces,
+)
+from vanilla.studio import create_openspec_handoff, list_coordinator_inbox
 from vanilla.tools.calculator import calculate as calc_expr
 from vanilla.tools.clock import clock_diff as diff_clock
 from vanilla.tools.clock import clock_now as now_clock
@@ -382,6 +389,91 @@ def build_mcp_server(cfg: VanillaConfig | None = None, home: Path | None = None)
         findings = run_maintenance_check(config, apply=apply, home=resolved_home)
         _track("maintain_check", "apply" if apply else "check", len(findings), t0)
         return json.dumps([f.__dict__ for f in findings], indent=2)
+
+    @mcp.tool(
+        description="Select the always-loaded `software-engineer` core skill plus at most 2 task-relevant skills "
+        "so weekly allowance tokens are never wasted on irrelevant instructions."
+    )
+    def skills_route(task: str) -> str:
+        t0 = time.monotonic()
+        active = route_skills_for_task(task)
+        _track("skills_route", task, len(active), t0)
+        return render_active_skills_block(active)
+
+    @mcp.tool(
+        description="Search Anthropic's Claude plugin/skill marketplace and Google's Gemini CLI skill/extension catalogs for new skills."
+    )
+    def skills_search_marketplaces(query: str) -> str:
+        t0 = time.monotonic()
+        res = search_skill_marketplaces(query, cfg=config, home=resolved_home)
+        total = len(res["anthropic_marketplace"]) + len(res["google_marketplace"])
+        _track("skills_search_marketplaces", query, total, t0)
+        return json.dumps(res, indent=2)
+
+    @mcp.tool(
+        description="Check whether a session's token count is inside the 20%-40% sweet spot or needs seamless rotation to a fresh window."
+    )
+    def context_check(tokens_used: int, model_key: str | None = None, compacted: bool = False) -> str:
+        t0 = time.monotonic()
+        st = evaluate_context_load(config, tokens_used, model_key=model_key, compacted=compacted)
+        _track("context_check", f"{st.model_key}:{st.pct}%", 1, t0)
+        return json.dumps(st.__dict__, indent=2)
+
+    @mcp.tool(
+        description="Save a compact <=80-line clock-stamped handoff capsule so the user can seamlessly continue in a fresh window at low context."
+    )
+    def context_save_capsule(
+        role: str,
+        goal: str,
+        decisions: list[str],
+        next_step: str,
+        active_skills: list[str] | None = None,
+        files_touched: list[str] | None = None,
+    ) -> str:
+        t0 = time.monotonic()
+        path = save_handoff_capsule(
+            role=role,
+            goal=goal,
+            decisions=decisions,
+            next_step=next_step,
+            active_skills=active_skills,
+            files_touched=files_touched,
+            home=resolved_home,
+        )
+        _track("context_save_capsule", role, 1, t0)
+        return json.dumps({"capsule_path": str(path), "resume_command": "vanilla home --resume"}, indent=2)
+
+    @mcp.tool(
+        description="Compile an agreed Studio idea into clean OpenSpec (proposal.md + atomic 20%-40% tasks.md) and drop it into the background Coordinator's inbox."
+    )
+    def studio_handoff_to_coordinator(
+        slug: str,
+        title: str,
+        summary: str,
+        tasks: list[str],
+        non_goals: list[str] | None = None,
+        write_to_repo: bool = False,
+    ) -> str:
+        t0 = time.monotonic()
+        ticket = create_openspec_handoff(
+            config,
+            slug=slug,
+            title=title,
+            summary=summary,
+            tasks=tasks,
+            non_goals=non_goals,
+            write_to_repo=write_to_repo,
+            home=resolved_home,
+        )
+        _track("studio_handoff_to_coordinator", slug, len(tasks), t0)
+        return json.dumps(ticket, indent=2)
+
+    @mcp.tool(description="List OpenSpec handoff tickets waiting in the background Coordinator's inbox.")
+    def coordinator_inbox(status: str | None = None) -> str:
+        t0 = time.monotonic()
+        tickets = list_coordinator_inbox(status=status, home=resolved_home)
+        _track("coordinator_inbox", status or "all", len(tickets), t0)
+        return json.dumps(tickets, indent=2)
 
     @mcp.tool(description="Analyze recent light metrics and propose concrete workflow improvements.")
     def workflow_observe(days: int = 14) -> str:

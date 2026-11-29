@@ -49,6 +49,13 @@ def render_agent_instructions(cfg: VanillaConfig, agent: AgentName) -> str:
 
     lines += [
         "",
+        "## Token Economy, Always-Loaded Core Skill & 20%–40% Auto-Rotation",
+        "- **Treat weekly allowance tokens as a precious resource.** Avoid dumping huge files, logs, or irrelevant skills into context.",
+        "- **Core skill always loaded:** `software-engineer` (moderate FP, pragmatic DDD, OpenSpec, Clock/Calculator, honesty rule).",
+        f"- **Dynamic skill switching:** Call `{mcp_prefix}skills_route(task)` to activate only the 1–2 skills needed right now (and `{mcp_prefix}skills_search_marketplaces` to discover new Anthropic/Google skills).",
+        f"- **Context sweet spot (20%–40%):** Check load via `{mcp_prefix}context_check`; when nearing 40%, save a `<=80`-line capsule via `{mcp_prefix}context_save_capsule` and rotate seamlessly to a fresh window (`vanilla home --resume`).",
+        "- **Studio vs Background Coordinator:** Explore ideas in Vanilla Studio (`vanilla home`), then compile agreed specs via `studio_handoff_to_coordinator` into OpenSpec for the background Coordinator — preventing context rot.",
+        "",
         "## Measured, Never Estimated",
     ]
     if cfg.tools.calculator_enabled:

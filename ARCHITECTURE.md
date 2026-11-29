@@ -23,6 +23,9 @@ src/vanilla/
 ├── accountant.py         Monthly budget, subscriptions, GitHub Actions minutes, token costs, weekly allowances & end-of-month projection
 ├── governance.py         Hardcoded self-audit gap detectors, read-only CEO review (hard-capped at <=2 retours), Coordinator handover & containment caps
 ├── ops.py                Mature-project autopilot (Dependabot, CI, Sentry, Resend, Domain/HTTPS guides) and hardware/software `vanilla maintain` checks
+├── skills_manager.py     Always-loaded `software-engineer` core skill, dynamic 1-2 skill router, and Anthropic/Google marketplace discovery
+├── context_manager.py    20%-40% context sweet-spot evaluator and <=80-line clock-stamped handoff capsules for seamless window rotation
+├── studio.py             Vanilla Studio Home Page terminal, OpenSpec proposal/tasks compiler, and background Coordinator inbox
 ├── credentials.py        Non-agentic Anthropic & Google auth detection, account guides, and chmod-600 `~/.vanilla/.env` storage
 ├── onboarding/
 │   ├── state.py          OnboardingState TypedDict & strict prerequisite invariant guards (2 phases, 14 ordered steps)

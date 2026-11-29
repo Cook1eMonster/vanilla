@@ -1,0 +1,228 @@
+"""Studio ("Home Page") & Background Coordinator OpenSpec Inbox.
+
+Separates creative exploration from lane execution so the Coordinator NEVER suffers context rot:
+  - `vanilla home` / `vanilla studio`: The user's clean interactive Home Page terminal where
+    ideas are explored freely with the Researcher, Product Designer, and always-loaded
+    `software-engineer` skill, with automatic 20%–40% context rotation via handoff capsules.
+  - When an idea is agreed, Studio compiles it into clean OpenSpec (`proposal.md` + atomic
+    `tasks.md`) and drops a structured ticket into `~/.vanilla/coordinator-inbox/`.
+  - The background Coordinator (`vanilla coordinator inbox` / `start --background`) reads ONLY
+    structured OpenSpec handoffs and lane alerts — zero brainstorming clutter in its context!
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from vanilla.agents.base import AgentRunRequest, RunMode
+from vanilla.agents.registry import get_backend
+from vanilla.config import AgentName, VanillaConfig, vanilla_home
+from vanilla.context_manager import latest_capsule
+from vanilla.skills_manager import render_active_skills_block, route_skills_for_task
+from vanilla.tools.clock import clock_now
+
+
+def inbox_dir(home: Path | None = None) -> Path:
+    d = (home or vanilla_home()) / "coordinator-inbox"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def render_openspec_proposal(
+    *,
+    slug: str,
+    title: str,
+    summary: str,
+    tasks: list[str],
+    non_goals: list[str] | None = None,
+) -> tuple[str, str]:
+    """Generate clean OpenSpec `proposal.md` and atomic `tasks.md` (sized for 20%–40% lanes)."""
+    now = clock_now()
+    proposal_lines = [
+        f"# OpenSpec Proposal: {title}",
+        "",
+        f"- **Change ID:** `{slug}`",
+        f"- **Created:** {now['local_human']}",
+        "- **Status:** proposed (handed off from Vanilla Studio to Coordinator)",
+        "",
+        "## Why & Goal",
+        summary.strip(),
+        "",
+        "## Non-Goals / Guardrails",
+        *([f"- {ng.strip()}" for ng in (non_goals or []) if ng.strip()] or ["- Keep diffs focused; moderate FP & pragmatic DDD."]),
+        "",
+    ]
+
+    task_lines = [
+        f"# Tasks: {title} (`{slug}`)",
+        "",
+        "Each task below is carved to fit comfortably within **20%–40%** of the active model's context window.",
+        "",
+    ]
+    for idx, t in enumerate(tasks, start=1):
+        task_lines.append(f"- [ ] {idx}.1 {t.strip()}")
+    if not tasks:
+        task_lines.append("- [ ] 1.1 Implement core requirement with tests")
+    task_lines.append("")
+
+    return "\n".join(proposal_lines), "\n".join(task_lines)
+
+
+def create_openspec_handoff(
+    cfg: VanillaConfig,
+    *,
+    slug: str,
+    title: str,
+    summary: str,
+    tasks: list[str],
+    non_goals: list[str] | None = None,
+    write_to_repo: bool = False,
+    home: Path | None = None,
+) -> dict[str, Any]:
+    """Compile an agreed Studio idea into OpenSpec files and drop a ticket into Coordinator's inbox."""
+    resolved_home = home or vanilla_home()
+    clean_slug = re.sub(r"[^a-z0-9-]+", "-", slug.lower()).strip("-") or "change"
+    proposal_md, tasks_md = render_openspec_proposal(
+        slug=clean_slug,
+        title=title,
+        summary=summary,
+        tasks=tasks,
+        non_goals=non_goals,
+    )
+
+    # Save OpenSpec artifacts under inbox staging (and optionally straight into repo's openspec/changes/)
+    ts = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    ticket_id = f"{ts}-{clean_slug}"
+    ibx = inbox_dir(resolved_home)
+    spec_dir = ibx / ticket_id
+    spec_dir.mkdir(parents=True, exist_ok=True)
+    prop_file = spec_dir / "proposal.md"
+    tasks_file = spec_dir / "tasks.md"
+    prop_file.write_text(proposal_md, encoding="utf-8")
+    tasks_file.write_text(tasks_md, encoding="utf-8")
+
+    repo_spec_dir = ""
+    if write_to_repo and cfg.project and Path(cfg.project.path).is_dir():
+        target = Path(cfg.project.path) / "openspec" / "changes" / clean_slug
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "proposal.md").write_text(proposal_md, encoding="utf-8")
+        (target / "tasks.md").write_text(tasks_md, encoding="utf-8")
+        repo_spec_dir = str(target)
+
+    ticket = {
+        "id": ticket_id,
+        "created_at": clock_now()["local_iso"],
+        "slug": clean_slug,
+        "title": title,
+        "summary": summary,
+        "tasks": tasks,
+        "non_goals": non_goals or [],
+        "status": "pending",  # pending | queued | done | dismissed
+        "proposal_path": str(prop_file),
+        "tasks_path": str(tasks_file),
+        "repo_openspec_dir": repo_spec_dir,
+    }
+    ticket_file = ibx / f"{ticket_id}.json"
+    ticket_file.write_text(json.dumps(ticket, indent=2) + "\n", encoding="utf-8")
+    return ticket
+
+
+def list_coordinator_inbox(
+    *, status: str | None = None, home: Path | None = None
+) -> list[dict[str, Any]]:
+    ibx = inbox_dir(home)
+    tickets: list[dict[str, Any]] = []
+    for p in sorted(ibx.glob("*.json"), reverse=True):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        if status and data.get("status") != status:
+            continue
+        tickets.append(data)
+    return tickets
+
+
+def update_inbox_ticket(
+    ticket_id: str, status: str, *, home: Path | None = None
+) -> dict[str, Any]:
+    allowed = {"pending", "queued", "done", "dismissed"}
+    if status not in allowed:
+        raise ValueError(f"Invalid status '{status}'. Allowed: {', '.join(sorted(allowed))}")
+    p = inbox_dir(home) / f"{ticket_id}.json"
+    if not p.exists():
+        raise KeyError(f"Coordinator inbox ticket '{ticket_id}' not found.")
+    data = json.loads(p.read_text(encoding="utf-8"))
+    data["status"] = status
+    p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return data
+
+
+def build_studio_prompt(
+    cfg: VanillaConfig,
+    *,
+    topic: str = "",
+    capsule_path: Path | None = None,
+) -> str:
+    """Build the clean, token-economical launch prompt for Vanilla's Home Page Studio."""
+    project_name = cfg.project.name if cfg.project else "your project"
+    level = cfg.user.experience_level.value
+    skills = route_skills_for_task(topic or "idea design openspec research")
+    skills_block = render_active_skills_block(skills)
+    lo_pct = int(round(cfg.metrics.context_target_low * 100))
+    hi_pct = int(round(cfg.metrics.context_target_high * 100))
+
+    capsule_note = (
+        f"Resume seamlessly from your handoff capsule at `{capsule_path}` (do not re-read old transcripts).\n"
+        if capsule_path
+        else ""
+    )
+    topic_note = f"Initial topic from user: {topic}\n" if topic else ""
+
+    return (
+        f"{cfg.tools.core_instruction}\n"
+        f"You are Vanilla Studio — the user's Home Page workspace for '{project_name}' (user level: `{level}`).\n"
+        f"{capsule_note}{topic_note}"
+        "Your job is to explore ideas, research options (`research_topic`), design clean solutions, and "
+        "compile agreed ideas into OpenSpec (`studio_handoff_to_coordinator`) for the background Coordinator.\n"
+        "NEVER clutter the Coordinator's context with brainstorming and NEVER edit build-queue files directly.\n"
+        f"Context economy (precious weekly allowance): stay inside {lo_pct}%–{hi_pct}% context. "
+        "When nearing 40%, call `context_save_capsule` (<=80 lines) and tell the user to run `vanilla home --resume` "
+        "so they seamlessly continue in a fresh window.\n\n"
+        f"{skills_block}"
+        "Greet the user in 2 short lines matched to their level and ask what they'd like to explore or build."
+    )
+
+
+def start_studio(
+    cfg: VanillaConfig,
+    *,
+    agent_override: AgentName | None = None,
+    topic: str = "",
+    resume: bool = False,
+    dry_run: bool = False,
+    home: Path | None = None,
+) -> tuple[int, list[str]]:
+    """Launch Vanilla Studio (the user's Home Page terminal) with fresh context or latest capsule."""
+    agent_name = agent_override or cfg.user.primary_agent
+    backend = get_backend(agent_name)
+    work_dir = Path(cfg.project.path).expanduser() if cfg.project else Path.cwd()
+    if not work_dir.exists():
+        work_dir = Path.cwd()
+
+    cap = latest_capsule("studio", home=home) if resume else None
+    req = AgentRunRequest(
+        prompt=build_studio_prompt(cfg, topic=topic, capsule_path=cap),
+        cwd=work_dir,
+        mode=RunMode.INTERACTIVE,
+        session_name="Vanilla-Studio",
+    )
+    cmd = backend.build_command(req)
+    if dry_run:
+        return 0, cmd
+    res = backend.run(req)
+    return res.returncode, cmd

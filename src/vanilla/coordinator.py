@@ -17,14 +17,18 @@ MAX_STATE_LINES = 100
 def coordinator_prompt(cfg: VanillaConfig, state_rel_path: str) -> str:
     project_name = cfg.project.name if cfg.project else "this project"
     lanes_str = ", ".join(ln.name for ln in cfg.lanes) or "none configured"
+    lo_pct = int(round(cfg.metrics.context_target_low * 100))
+    hi_pct = int(round(cfg.metrics.context_target_high * 100))
     return (
         f"{cfg.tools.core_instruction}\n"
-        f"You are the interactive Coordinator for '{project_name}'.\n"
-        f"Read `{state_rel_path}` first. Configured lanes: {lanes_str}.\n"
+        f"You are the background Coordinator for '{project_name}'.\n"
+        f"Read `{state_rel_path}` first, then check `coordinator_inbox` for structured OpenSpec handoffs from Vanilla Studio.\n"
+        f"Configured lanes: {lanes_str}. Carve OpenSpec handoffs into atomic lane items targeting {lo_pct}%–{hi_pct}% context.\n"
+        "Stay strictly operational (brainstorming belongs in `vanilla home` / Studio, never here) to prevent context rot.\n"
         "Use Vanilla MCP tools (`clock_now`, `calculate`, `search_code`, `related_files`, `metrics_summary`, "
-        "`workflow_observe`, `improvement_request`) — never guess numbers or time.\n"
+        "`workflow_observe`, `coordinator_inbox`, `context_save_capsule`) — never guess numbers or time.\n"
         "Report where things stand in at most 3 concise lines and wait for the owner.\n"
-        "When your context approaches half or the owner says 'checkpoint & hand off', rewrite the state file "
+        "When your context nears 40%, or when the owner says 'checkpoint & hand off', rewrite the state file "
         f"({MAX_STATE_LINES} lines max), run `vanilla coordinator save-state`, and reply: "
         "'State saved. Ready to rotate to a fresh Coordinator session.'"
     )
