@@ -12,7 +12,11 @@ Vanilla wraps your AI coding agents (`claude`, `gemini`, and Antigravity) around
   - **The Accountant** — tracks GitHub Actions minutes (hosted vs self-hosted), measured AI token usage, weekly subscription allowances (Claude & Gemini), fixed subscriptions, monthly budget, current month's spend, and projected month-end expenses.
   - **The CEO** — reviews the weekly Librarian, Researcher, and Accountant reports + hardcoded self-audit gaps, hard-capped in Python at **<=2 clarification retours**, drafts long-term structural solutions (not band-aids), and hands goals over to the Coordinator.
   - **The Coordinator** — interactive session with a compact `<=100`-line clock-stamped state file, task sizing (20%–40% context window target), collision checks, and weekly read-only Executive Briefs.
-- **Vanilla Studio ("Home Page") + Background Coordinator (Zero Context Rot)** — `vanilla home` opens your creative terminal where ideas are explored with the Researcher and Product Designer, then compiled into clean **OpenSpec** (`proposal.md` + atomic 20%–40% `tasks.md`) and dropped into the background Coordinator's inbox (`vanilla coordinator inbox`). The Coordinator never mixes brainstorming with lane execution.
+- **Vanilla Studio ("Home Page") + Visual Design Canvas + One-Command `vanilla go`**
+  - `vanilla home` opens your creative terminal (keeping the background Coordinator free of brainstorming clutter & context rot) to walk through **Main Goal → Desired Functionalities → Feasibility Reconciliation (`vanilla studio blueprint`) → Interactive Mockups → Kanban Roadmap (`vanilla studio board`) → OpenSpec Handoff**.
+  - **UI Design Inspiration (Max 3 Sites)** — `vanilla design inspire [topic]` recommends Dribbble plus at most 2 topic-matched picks so you never drown in tabs.
+  - **Figma-Style Browser Mockups & `01/02/03` Animation Previews** — drop numbered images (`01.png`, `02.png`, `03.png`...) into a folder, describe the motion/effect, and run `vanilla design mockup ... --serve` to open a clickable local browser canvas where you take all the time you need to drag/resize blocks, sketch, drop numbered pins, preview animations, and click **"Save Feedback for Agent"**.
+  - **One-Command Build Launch (`vanilla go [--autopilot]`)** — starts the factory from start until an executive decision is required (supervised default), or opt-in `--autopilot` (explicitly marked *not recommended*; Coordinator takes sensible non-destructive product & modern-UI decisions for Swiss-clock reliability, still never spending money or deleting data, and notifies you when done).
 - **Token-Economical Dynamic Skill Switching & Marketplace Discovery** — treats your Claude & Gemini weekly allowance as a precious resource: `software-engineer` is always loaded as a tiny core skill, `vanilla skills route` activates only the 1–2 relevant skills on demand, and `vanilla skills search` discovers new skills across Anthropic's and Google's marketplaces.
 - **20%–40% Context Auto-Management & Seamless Fresh-Window Rotation** — `vanilla context check` monitors load against the 20%–40% sweet spot; `vanilla context rotate` saves a `<=80`-line handoff capsule so `vanilla home --resume` opens a fresh low-context window seamlessly without losing state.
 - **Mature-Project Ops & Hardware Upkeep Autopilot** — `vanilla ops status|setup` lets your agents wire up **Dependabot**, **CI/CD**, **Sentry** (crash radar), **Resend** (app email), and **Domain/DNS/HTTPS** while keeping billing and legal ownership safely in your hands; `vanilla maintain` checks disk, RAM, GPU, Docker leftovers, CLI health, and Librarian shelves in one command.
@@ -80,9 +84,15 @@ Vanilla uses a compiled LangGraph `StateGraph` with SQLite checkpointing (`~/.va
 ## Core Commands
 
 ```bash
-# Studio Home Page, Context Rotation & Dynamic Skills
+# Studio Home Page, Visual Design Canvas, Kanban Board & One-Command `vanilla go`
 vanilla home [--topic "..."] [--resume] [--agent claude|gemini]
+vanilla design inspire [dashboard|mobile|animation]
+vanilla design mockup home-ui "Home Dashboard" --goal "Daily overview" --anim-dir ./frames --motion "Smooth slide" --serve
+vanilla design feedback home-ui
+vanilla studio blueprint --goal "..." --desired "Feature A" --desired "Feature B" --mvp "Feature A"
 vanilla studio handoff my-feature "My Feature" --summary "..." --task "Task 1" --write-to-repo
+vanilla studio board [--serve]
+vanilla go [--dry-run] [--autopilot]
 vanilla coordinator inbox [--status pending]
 vanilla skills list
 vanilla skills route "fix dialog popover css"

@@ -34,8 +34,12 @@ Or during `vanilla onboard`, type **`? what is sentry`** at any prompt.
    ```
    Onboarding walks through **14 unskippable steps in two phases**: first a quick 3-step non-agentic form (your name, age, `noob`/`normal`/`pro` level — switchable anytime with `vanilla level`, primary AI choice, and Anthropic/Google sign-in where 1 provider is enough to start), then AI superpowers unlock for the remaining 11 conversational steps (hardware check, reliable tool installs, GitHub, lanes, budget, and weekly autopilot).
 
-2. **Work with your AI factory:**
-   - Talk to your **Coordinator** (`vanilla coordinator start`) in plain language — describe what you want built, and it breaks the work into small, safe pieces (20%–40% context window each).
+2. **Design & Build Your App (From Idea to Live Build in One Flow):**
+   - **Explore & Design in Vanilla Studio (`vanilla home`):** Decide your main goal, list desired features, and agree on a reasonable MVP (`vanilla studio blueprint`).
+   - **Get UI inspiration without tab overload:** `vanilla design inspire dashboard` shows **at most 3 curated sites** (Dribbble + 2 topic-matched picks).
+   - **Visual mockups & animations in your browser (not just terminal text):** Drop numbered images (`01.png`, `02.png`, `03.png`...) in a folder, describe the motion you want, and run `vanilla design mockup ... --serve`. Click the link in your terminal to open a **Figma-style canvas** where you can move/resize blocks, sketch, drop numbered comment pins, preview your animation, and click **"Save Feedback for Agent"** whenever you're ready.
+   - **See the Roadmap & Kanban Board:** `vanilla studio board --serve` shows every OpenSpec handoff, queued lane task, and shipped item.
+   - **Press Go (`vanilla go`):** Runs your build lanes from start until an executive decision needs your input. (There is also an opt-in `vanilla go --autopilot` — *not recommended* — where the Coordinator makes non-destructive Swiss-clock & modern-UI choices and notifies you when finished, while still never spending money or deleting data.)
    - Switch between **Claude** and **Gemini** anytime with one command (`vanilla switch gemini` / `vanilla switch claude`) if one runs low on allowance — or let auto-failover switch for you.
    - Use **Antigravity** alongside Claude & Gemini: Vanilla generates `~/.vanilla/generated/ANTIGRAVITY.md` and `antigravity-mcp.json`.
 

@@ -171,6 +171,7 @@ def run_lane(
     max_items: int = 30,
     agent_override: AgentName | None = None,
     dry_run: bool = False,
+    extra_instruction: str = "",
     home: Path | None = None,
     log_fn: Any = print,
 ) -> int:
@@ -294,6 +295,7 @@ def run_lane(
             if cfg.tools.modern_web_guidance_enabled
             else ""
         )
+        extra_note = f"{extra_instruction.strip()} " if extra_instruction.strip() else ""
         prompt = (
             f"{cfg.tools.core_instruction}\n"
             f"You are running one unattended step in Vanilla build lane '{lane.name}' on branch '{base_branch}'.\n"
@@ -301,7 +303,7 @@ def run_lane(
             f"Task: {nxt.description}\n"
             "Do ONLY this item. Never modify another lane's folder or queue. "
             "Use the clock and calculator MCP tools for any time or math. "
-            f"{openspec_note}{web_note}{pr_gate}"
+            f"{openspec_note}{web_note}{pr_gate}{extra_note}"
             "If you are unsure about an external library, API, or fact, use the Researcher (`research_topic`) instead of guessing. "
             "If you need a human decision, stop immediately and end your final line with: CHAIN-STOP: <question>"
         )

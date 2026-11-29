@@ -36,7 +36,18 @@ from vanilla.context_manager import (
 )
 from vanilla.coordinator import save_coordinator_state, start_coordinator
 from vanilla.credentials import credential_guide, detect_provider_credentials, save_api_key
+from vanilla.design_canvas import (
+    MockupSpec,
+    detect_animation_sequence,
+    read_mockup_feedback,
+    recommend_design_sites,
+    render_kanban_board_html,
+    start_canvas_server,
+    start_html_file_server,
+    write_mockup_artifact,
+)
 from vanilla.discovery import discover_environment, discover_hardware
+from vanilla.factory_runner import run_factory_go, save_project_blueprint
 from vanilla.installer import build_install_plan, execute_install_plan, merge_mcp_into_settings
 from vanilla.lanes import check_lane_alerts, lane_status, run_lane
 from vanilla.mcp_server import serve_mcp
@@ -91,7 +102,8 @@ coord_app = typer.Typer(help="Interactive Coordinator session & state management
 routine_app = typer.Typer(help="4-step weekly routine: Head Librarian -> Researcher -> Accountant -> Site Check.")
 account_app = typer.Typer(help="The Accountant: budgets, subscriptions, Actions minutes, token costs & allowances.")
 ops_app = typer.Typer(help="Production Ops Autopilot: CI, Dependabot, Sentry, Resend, and Domain/HTTPS setup.")
-studio_app = typer.Typer(help="Vanilla Studio (Home Page): explore ideas and hand off OpenSpecs to Coordinator.")
+studio_app = typer.Typer(help="Vanilla Studio (Home Page): explore ideas, blueprints, Kanban board & OpenSpec handoffs.")
+design_app = typer.Typer(help="Visual Design Canvas: <=3 inspiration sites, 01/02/03 animations & Figma-style browser mockups.")
 skills_app = typer.Typer(help="Dynamic skill router (`software-engineer` always loaded) & Anthropic/Google marketplace search.")
 context_app = typer.Typer(help="20%-40% context window auto-manager and seamless fresh-window handoff capsules.")
 mcp_app = typer.Typer(help="Run Vanilla's MCP server (Clock, Calculator, Librarian, Researcher, Accountant, Ops, Studio, Skills, Context).")
@@ -104,6 +116,7 @@ app.add_typer(routine_app, name="routine")
 app.add_typer(account_app, name="account")
 app.add_typer(ops_app, name="ops")
 app.add_typer(studio_app, name="studio")
+app.add_typer(design_app, name="design")
 app.add_typer(skills_app, name="skills")
 app.add_typer(context_app, name="context")
 app.add_typer(mcp_app, name="mcp")
@@ -155,6 +168,177 @@ def cmd_studio_handoff(
     console.print(f"[green]OpenSpec handoff queued for Coordinator:[/green] {ticket['id']}")
     console.print(f"  Proposal: {ticket['proposal_path']}")
     console.print(f"  Tasks:    {ticket['tasks_path']}")
+
+
+@studio_app.command("blueprint")
+def cmd_studio_blueprint(
+    goal: str = typer.Option(..., "--goal", "-g", help="Main project goal in plain language."),
+    desired: list[str] = typer.Option([], "--desired", "-d", help="Desired feature (repeat for each)."),
+    mvp: list[str] = typer.Option([], "--mvp", "-m", help="Reasonable MVP feature to build now (repeat for each)."),
+    mockup: list[str] = typer.Option([], "--mockup", help="Linked mockup slug (repeat for each)."),
+) -> None:
+    """Save the reconciled Goal -> Functionalities -> Reasonable MVP -> Mockups project blueprint."""
+    cfg = load_config()
+    name = cfg.project.name if cfg.project else "New Project"
+    res = save_project_blueprint(
+        project_name=name,
+        goal=goal,
+        desired_features=desired or mvp,
+        mvp_features=mvp or desired,
+        mockup_slugs=mockup,
+    )
+    console.print(f"[green]Project blueprint saved:[/green] {res['markdown_path']}")
+    console.print(
+        f"  MVP features: {len(res['mvp_features'])} | Deferred: {len(res['deferred_features'])}"
+    )
+
+
+@studio_app.command("board")
+def cmd_studio_board(
+    serve: bool = typer.Option(False, "--serve", help="Serve the Kanban board locally and print a clickable URL."),
+    port: int = typer.Option(0, "--port", help="Local port (0 = auto-pick a free port)."),
+) -> None:
+    """Generate (and optionally serve) the visual Roadmap & Kanban Board HTML."""
+    cfg = load_config()
+    board_path = render_kanban_board_html(cfg)
+    console.print(f"[green]Kanban board ready:[/green] {board_path}")
+    if serve:
+        server, url, _thread = start_html_file_server(board_path, port=port)
+        console.print(f"[bold cyan]Open Kanban Board in your browser:[/bold cyan] {url}")
+        console.print("[dim]Press Ctrl+C when finished.[/dim]")
+        try:
+            while True:
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            server.shutdown()
+            console.print("[green]Kanban server stopped.[/green]")
+
+
+@design_app.command("inspire")
+def cmd_design_inspire(
+    topic: str = typer.Argument("", help="Optional UI topic (e.g. dashboard, mobile, animation)."),
+) -> None:
+    """Show at most 3 curated UI inspiration sites (Dribbble + 2 topic-matched picks)."""
+    sites = recommend_design_sites(topic)
+    table = Table(title=f"UI Inspiration (Max 3 Sites){f' — {topic}' if topic else ''}")
+    table.add_column("Site", style="bold cyan")
+    table.add_column("URL")
+    table.add_column("Best For")
+    for s in sites:
+        table.add_row(s["name"], s["url"], s["why"])
+    console.print(table)
+
+
+@design_app.command("mockup")
+def cmd_design_mockup(
+    slug: str = typer.Argument(..., help="Short mockup slug (e.g. 'home-dashboard')."),
+    title: str = typer.Argument(..., help="Plain-language screen title."),
+    goal: str = typer.Option(..., "--goal", "-g", help="What this screen should help the user do."),
+    anim_dir: Path | None = typer.Option(
+        None, "--anim-dir", help="Optional folder of numbered animation frames (01.png, 02.png, 03.png...)."
+    ),
+    motion: str = typer.Option("", "--motion", help="Plain-language description of desired animation motion/effects."),
+    fps: int = typer.Option(4, "--fps", help="Preview frames per second (1-60)."),
+    effect: str = typer.Option("fade", "--effect", help="Transition hint: none | fade | slide | zoom | spring"),
+    serve: bool = typer.Option(
+        False, "--serve", help="Start a local HTTP server and print a clickable browser link for Figma-style editing."
+    ),
+    port: int = typer.Option(0, "--port", help="Local port (0 = auto-pick a free port)."),
+) -> None:
+    """Create a Figma-style interactive HTML mockup (with optional 01/02/03 animation preview) and optionally serve it."""
+    anim = None
+    if anim_dir is not None:
+        try:
+            anim = detect_animation_sequence(
+                anim_dir, motion_description=motion, fps=fps, effect=effect
+            )
+        except Exception as exc:
+            console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(code=1) from exc
+
+    spec = MockupSpec(slug=slug, title=title, goal=goal, animation=anim)
+    paths = write_mockup_artifact(spec)
+    console.print(f"[green]Interactive mockup created:[/green] {paths['html']}")
+    if anim:
+        console.print(
+            f"  Animation frames loaded: {len(anim.frames)} ({anim.fps} FPS, effect={anim.effect})"
+        )
+    if serve:
+        server, url, _thread = start_canvas_server(Path(paths["dir"]), port=port)
+        console.print(
+            Panel(
+                f"Click to open your interactive canvas:\n\n"
+                f"  [bold cyan]{url}[/bold cyan]\n\n"
+                "Take all the time you need to drag/resize blocks, draw, drop numbered pins, and write notes.\n"
+                "Click [bold green]Save Feedback for Agent[/bold green] in the browser when ready, then press Ctrl+C here.",
+                title="[bold]Vanilla Studio Visual Canvas[/bold]",
+                expand=False,
+            )
+        )
+        try:
+            while True:
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            server.shutdown()
+            console.print("[green]Visual Canvas server stopped. Saved feedback is ready for your agent.[/green]")
+
+
+@design_app.command("feedback")
+def cmd_design_feedback(
+    slug: str = typer.Argument(..., help="Mockup slug to inspect saved browser annotations for."),
+) -> None:
+    """Show the user's saved annotations, moved blocks, and reflection notes from a browser mockup."""
+    fb = read_mockup_feedback(slug)
+    console.print_json(json.dumps(fb))
+
+
+@app.command("go")
+def cmd_go(
+    autopilot: bool = typer.Option(
+        False,
+        "--autopilot",
+        help="Run end-to-end without pausing on minor choices (NOT RECOMMENDED; still never spends money or deletes data).",
+    ),
+    yes_autopilot: bool = typer.Option(
+        False,
+        "--yes-autopilot",
+        help="Skip the interactive Autopilot warning confirmation (useful for scripts/CI).",
+    ),
+    max_items: int = typer.Option(30, "--max", help="Maximum queue items per lane."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Preview commands without launching agents."),
+) -> None:
+    """One-command factory launch: build queued lanes until an executive decision is needed (or finish on Autopilot)."""
+    cfg = load_config()
+    if autopilot and not yes_autopilot:
+        console.print(
+            Panel(
+                "[bold yellow]Autopilot Mode (NOT RECOMMENDED)[/bold yellow]\n\n"
+                "The Coordinator and lanes will make non-destructive product & UI decisions on their own,\n"
+                "aiming for Swiss-clock reliability and a clean modern look by default, and notify you when done.\n"
+                "Hard safety floor still active: agents will NEVER spend money, buy domains, delete data,\n"
+                "or deploy silently to production.",
+                title="[bold red]Confirm Autopilot[/bold red]",
+                expand=False,
+            )
+        )
+        if not typer.confirm("Continue in Autopilot mode?", default=False):
+            console.print("[green]Cancelled. Run `vanilla go` without `--autopilot` for supervised mode.[/green]")
+            raise typer.Exit(code=0)
+
+    res = run_factory_go(
+        cfg,
+        autopilot=autopilot,
+        max_items=max_items,
+        dry_run=dry_run,
+        log_fn=console.print,
+    )
+    console.print(f"[bold cyan]Factory report:[/bold cyan] {res['report_path']}")
+    if res["pending_inbox_count"]:
+        console.print(
+            f"[yellow]Note:[/yellow] {res['pending_inbox_count']} Studio OpenSpec ticket(s) waiting in Coordinator inbox "
+            "(run `vanilla coordinator inbox`)."
+        )
+    raise typer.Exit(code=res["exit_code"])
 
 
 @skills_app.command("list")

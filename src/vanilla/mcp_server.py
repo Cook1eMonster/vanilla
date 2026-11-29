@@ -23,6 +23,15 @@ from vanilla.accountant import (
 )
 from vanilla.config import VanillaConfig, load_config, vanilla_home
 from vanilla.context_manager import evaluate_context_load, save_handoff_capsule
+from vanilla.design_canvas import (
+    MockupSpec,
+    detect_animation_sequence,
+    read_mockup_feedback,
+    recommend_design_sites,
+    render_kanban_board_html,
+    write_mockup_artifact,
+)
+from vanilla.factory_runner import save_project_blueprint
 from vanilla.metrics import metrics_db_path, record_tool_call, summarize_metrics
 from vanilla.observer import add_improvement, ledger_db_path, list_improvements, observe_workflow
 from vanilla.ops import inspect_production_ops, run_maintenance_check, setup_ops_service
@@ -474,6 +483,106 @@ def build_mcp_server(cfg: VanillaConfig | None = None, home: Path | None = None)
         tickets = list_coordinator_inbox(status=status, home=resolved_home)
         _track("coordinator_inbox", status or "all", len(tickets), t0)
         return json.dumps(tickets, indent=2)
+
+    @mcp.tool(
+        description="Recommend at most 3 curated UI design inspiration sites (Dribbble + up to 2 topic-matched picks). Never overwhelm the user with more than 3."
+    )
+    def design_inspiration(topic: str = "") -> str:
+        t0 = time.monotonic()
+        sites = recommend_design_sites(topic)
+        _track("design_inspiration", topic or "default", len(sites), t0)
+        return json.dumps(sites, indent=2)
+
+    @mcp.tool(
+        description="Create a Figma-style interactive browser mockup HTML (with optional numbered 01/02/03... image-sequence animation previewer). "
+        "Returns the artifact paths and the exact `vanilla design mockup ... --serve` command so the user gets a clickable local link to reflect, drag, draw, and pin notes."
+    )
+    def design_create_mockup(
+        slug: str,
+        title: str,
+        goal: str,
+        animation_dir: str | None = None,
+        motion_description: str = "",
+        fps: int = 4,
+        effect: str = "fade",
+    ) -> str:
+        t0 = time.monotonic()
+        try:
+            anim = (
+                detect_animation_sequence(
+                    Path(animation_dir),
+                    motion_description=motion_description,
+                    fps=fps,
+                    effect=effect,
+                )
+                if animation_dir
+                else None
+            )
+            spec = MockupSpec(slug=slug, title=title, goal=goal, animation=anim)
+            paths = write_mockup_artifact(spec, home=resolved_home)
+            _track("design_create_mockup", slug, 1, t0)
+            return json.dumps(
+                {
+                    **paths,
+                    "frames_loaded": len(anim.frames) if anim else 0,
+                    "serve_command": f'vanilla design mockup {spec.slug} "{title}" --goal "{goal}" --serve',
+                    "note": "Visual design reflection takes human time. Wait until the user clicks 'Save Feedback for Agent', then call `design_read_feedback`.",
+                },
+                indent=2,
+            )
+        except Exception as exc:
+            _track("design_create_mockup", slug, 0, t0)
+            return f"design_create_mockup error: {exc}"
+
+    @mcp.tool(
+        description="Read saved user feedback (moved/resized blocks, numbered annotation pins, reflection & motion notes) from a Vanilla Studio browser mockup."
+    )
+    def design_read_feedback(slug: str) -> str:
+        t0 = time.monotonic()
+        fb = read_mockup_feedback(slug, home=resolved_home)
+        _track("design_read_feedback", slug, 1 if fb.get("has_feedback") else 0, t0)
+        return json.dumps(fb, indent=2)
+
+    @mcp.tool(
+        description="Save the reconciled project blueprint: Main Goal -> Desired Functionalities -> Reasonable MVP vs Deferred -> Mockup slugs."
+    )
+    def studio_save_blueprint(
+        goal: str,
+        desired_features: list[str],
+        mvp_features: list[str],
+        deferred_features: list[str] | None = None,
+        mockup_slugs: list[str] | None = None,
+    ) -> str:
+        t0 = time.monotonic()
+        proj_name = config.project.name if config.project else "New Project"
+        res = save_project_blueprint(
+            project_name=proj_name,
+            goal=goal,
+            desired_features=desired_features,
+            mvp_features=mvp_features,
+            deferred_features=deferred_features,
+            mockup_slugs=mockup_slugs,
+            home=resolved_home,
+        )
+        _track("studio_save_blueprint", proj_name, len(mvp_features), t0)
+        return json.dumps(res, indent=2)
+
+    @mcp.tool(
+        description="Generate the live visual Roadmap & Kanban Board HTML (Studio OpenSpec Inbox | Atomic Lane Queues | Shipped/Done)."
+    )
+    def studio_kanban_board() -> str:
+        t0 = time.monotonic()
+        board = render_kanban_board_html(config, home=resolved_home)
+        inbox = list_coordinator_inbox(status="pending", home=resolved_home)
+        _track("studio_kanban_board", str(board), len(inbox), t0)
+        return json.dumps(
+            {
+                "board_html": str(board),
+                "pending_openspec_tickets": len(inbox),
+                "serve_command": "vanilla studio board --serve",
+            },
+            indent=2,
+        )
 
     @mcp.tool(description="Analyze recent light metrics and propose concrete workflow improvements.")
     def workflow_observe(days: int = 14) -> str:

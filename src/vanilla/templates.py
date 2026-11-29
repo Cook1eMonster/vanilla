@@ -54,7 +54,7 @@ def render_agent_instructions(cfg: VanillaConfig, agent: AgentName) -> str:
         "- **Core skill always loaded:** `software-engineer` (moderate FP, pragmatic DDD, OpenSpec, Clock/Calculator, honesty rule).",
         f"- **Dynamic skill switching:** Call `{mcp_prefix}skills_route(task)` to activate only the 1–2 skills needed right now (and `{mcp_prefix}skills_search_marketplaces` to discover new Anthropic/Google skills).",
         f"- **Context sweet spot (20%–40%):** Check load via `{mcp_prefix}context_check`; when nearing 40%, save a `<=80`-line capsule via `{mcp_prefix}context_save_capsule` and rotate seamlessly to a fresh window (`vanilla home --resume`).",
-        "- **Studio vs Background Coordinator:** Explore ideas in Vanilla Studio (`vanilla home`), then compile agreed specs via `studio_handoff_to_coordinator` into OpenSpec for the background Coordinator — preventing context rot.",
+        "- **Studio vs Background Coordinator:** Explore ideas in Vanilla Studio (`vanilla home`), reconcile Goal -> Functionalities -> MVP (`studio_save_blueprint`), create Figma-style browser mockups & `01/02/03` animation previews (`design_create_mockup`, `<=3` inspiration sites via `design_inspiration`, wait patiently for user reflection and read `design_read_feedback`), then compile agreed specs via `studio_handoff_to_coordinator` into OpenSpec for the background Coordinator and launch with `vanilla go`.\n",
         "",
         "## Measured, Never Estimated",
     ]
