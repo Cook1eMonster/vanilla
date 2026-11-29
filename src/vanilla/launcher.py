@@ -17,15 +17,23 @@ import shutil
 import stat
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from vanilla.agents.registry import get_backend
 from vanilla.config import AgentName, VanillaConfig, vanilla_home
+from vanilla.installer import _pkg_install_cmd
 from vanilla.local_runners import DockerStatus, inspect_docker_status
 from vanilla.updater import RESTART_EXIT_CODE
 
 LaunchFn = Callable[[list[str]], bool]
+
+
+RunInstallFn = Callable[[list[str]], int]
+
+# The vendor's own installer for Claude Code (https://code.claude.com/docs/en/setup). It needs no Node.js.
+CLAUDE_INSTALL_POSIX = ["bash", "-c", "curl -fsSL https://claude.ai/install.sh | bash"]
+CLAUDE_INSTALL_WINDOWS = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://claude.ai/install.ps1 | iex"]
 
 
 @dataclass
@@ -34,19 +42,51 @@ class StartCheck:
     state: str  # "ok" | "missing" | "starting" | "optional"
     detail: str
     fix: str = ""
+    install: list[str] = field(default_factory=list)  # command that installs it, when Vanilla can
 
 
-def check_core_tools(cfg: VanillaConfig) -> list[StartCheck]:
+def _package_manager(system: str) -> str:
+    if system == "Darwin":
+        return "brew" if shutil.which("brew") else "manual"
+    if system == "Windows":
+        return "winget" if shutil.which("winget") else "manual"
+    for pm in ("apt-get", "dnf"):
+        if shutil.which(pm):
+            return pm
+    return "manual"
+
+
+def install_command(tool: str, *, system: str | None = None) -> list[str]:
+    """How to install a tool Vanilla needs on this kind of computer, or [] when it cannot be automated."""
+    sysname = system or platform.system()
+    if tool == "claude":
+        return list(CLAUDE_INSTALL_WINDOWS if sysname == "Windows" else CLAUDE_INSTALL_POSIX)
+    if tool == "git" and sysname == "Darwin":
+        # git ships with Apple's Command Line Tools; this opens the system's own install window.
+        return ["xcode-select", "--install"]
+    if tool == "git":
+        cmd, _elevated = _pkg_install_cmd(_package_manager(sysname), "git")
+        return cmd
+    return []
+
+
+def check_core_tools(cfg: VanillaConfig, *, system: str | None = None) -> list[StartCheck]:
     """Fast presence checks (no version probing) for what Vanilla cannot work without."""
     checks: list[StartCheck] = []
     for tool, why in (("git", "saves and fetches your work"), ("uv", "installs and runs Vanilla")):
         found = shutil.which(tool)
+        install = [] if found else install_command(tool, system=system)
         checks.append(
-            StartCheck(tool, "ok" if found else "missing", why, "" if found else "vanilla setup --apply")
+            StartCheck(
+                tool,
+                "ok" if found else "missing",
+                why,
+                "" if found or install else "vanilla setup --apply",
+                install=install,
+            )
         )
 
     installed = [agent.value for agent in AgentName if get_backend(agent).find_binary()]
-    primary = cfg.user.primary_agent
     if installed:
         checks.append(StartCheck("AI assistant", "ok", f"{', '.join(installed)} installed"))
     else:
@@ -55,10 +95,29 @@ def check_core_tools(cfg: VanillaConfig) -> list[StartCheck]:
                 "AI assistant",
                 "missing",
                 "Neither Claude Code nor Gemini CLI is installed yet.",
-                get_backend(primary).install_hint(),
+                install=install_command("claude", system=system),
             )
         )
     return checks
+
+
+def _run_installer(cmd: list[str]) -> int:
+    """Run an installer attached to this terminal, so its progress and any password prompt are visible."""
+    try:
+        return subprocess.run(cmd, check=False).returncode  # noqa: S603 - fixed vendor commands only
+    except OSError:
+        return 127
+
+
+def install_missing(checks: list[StartCheck], *, run_fn: RunInstallFn | None = None) -> list[tuple[str, bool]]:
+    """Install every missing tool that has an install command. Returns (name, succeeded) per attempt.
+
+    Never called without the person's yes. Does nothing when `VANILLA_SKIP_INSTALL=1` (tests, CI).
+    """
+    if os.environ.get("VANILLA_SKIP_INSTALL") == "1" and run_fn is None:
+        return []
+    run = run_fn or _run_installer
+    return [(c.name, run(c.install) == 0) for c in checks if c.state == "missing" and c.install]
 
 
 def _docker_launch_command(system: str) -> list[str] | None:

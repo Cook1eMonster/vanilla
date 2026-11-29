@@ -45,7 +45,7 @@ src/vanilla/
 ├── messages.py           Tagged messages between code and agents: `tagged()` wraps prompt data so it cannot pass as instructions; `extract_blocks()` reads agent replies strictly (`<chain_stop>`, `<clarify_*>`, `<strategy>`)
 ├── managed_librarian.py  The GPU Librarian that Vanilla installs and starts itself: clone + `uv sync` into Vanilla's home, per-machine `repos.yaml` generated from Vanilla's config, background server start, first index
 ├── updater.py            Self-update: compares this checkout with `origin/main`, lists what is new, and moves forward by fast-forward only (never when the copy has local changes, its own commits, or sits on another branch)
-├── launcher.py           What the desktop shortcut runs (`vanilla start`): core-tool checks, starting Docker in the background, and writing the Desktop shortcut for macOS, Windows and Linux
+├── launcher.py           What the desktop shortcut runs (`vanilla start`): core-tool checks with an offer to install what is missing, starting Docker in the background, and writing the Desktop shortcut for macOS, Windows and Linux. (`install.sh` / `install.ps1` in the repository root do the same checks before Vanilla exists on a computer.)
 ├── system_check.py       Weekly pre-flight (no AI): re-reads hardware & installed software, diffs against last week's snapshot, flags stored settings that no longer match the machine, files grouped proposals
 ├── metrics.py            Light SQLite metrics store (runs + tool calls) and deduplicated Claude `.jsonl` session parser
 ├── observer.py           Evidence-based Workflow Observer (20-40% context band) and unified Improvement Ledger (user requests + proposals)

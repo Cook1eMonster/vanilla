@@ -51,6 +51,24 @@ uv sync
 uv run vanilla onboard
 ```
 
+### One-step install on a new computer
+
+Nothing installed yet? This checks for git, uv, Claude Code and GitHub's `gh`, shows what is missing, installs it after you say yes (each with its vendor's own installer), downloads Vanilla into `~/vanilla` and puts the shortcut on the Desktop.
+
+macOS and Linux:
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/Cook1eMonster/vanilla/main/install.sh)
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/Cook1eMonster/vanilla/main/install.ps1 -OutFile install.ps1; powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+Add `--check` (`-Check` on Windows) to only see what is installed and what is missing. After that, the Desktop shortcut keeps checking on every start, and offers to install anything Vanilla cannot work without.
+
 ### Desktop shortcut & updates
 
 ```bash

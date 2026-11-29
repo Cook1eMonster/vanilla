@@ -172,7 +172,7 @@ def test_core_tool_check_names_what_is_missing(monkeypatch):
     checks = {c.name: c for c in check_core_tools(VanillaConfig())}
     assert checks["git"].state == "ok"
     assert checks["uv"].state == "missing" and checks["uv"].fix
-    assert checks["AI assistant"].state == "missing" and checks["AI assistant"].fix == "install-hint"
+    assert checks["AI assistant"].state == "missing" and checks["AI assistant"].install  # Vanilla can install it
 
 
 def test_desktop_shortcut_for_mac_windows_and_linux(tmp_path: Path):
