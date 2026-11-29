@@ -28,6 +28,30 @@ whole chat by a model that costs nothing to run, with the small talk left out.
 
 To switch it off, set `model: ""` or delete the block.
 
+## Which model
+
+Pick a general model, not a coding one: the job is summarising a conversation. Prefer one without a
+"thinking" mode, which is untested here.
+
+| Computer | Model | Download | Note |
+|---|---|---|---|
+| Graphics card with 12 GB | `gemma3:12b` | 8.2 GB | First choice |
+| Same card, if notes are slow or often fall back | `gemma3:4b` | 3.4 GB | Fits easily; weaker, so check drafts more carefully |
+| Mac with 16 GB shared memory | leave it off | | See below |
+
+Download sizes are from Ollama's library pages (checked 2026-11-29). Ollama does not publish how
+much graphics memory a model needs, so "fits" is an estimate: the download size plus room for the
+chat. The GPU Librarian's models use the same card, and Ollama cannot move them out of the way.
+
+After the first hand-off, run `ollama ps`. Its Processor column says `100% GPU` when the model fit
+on the card. A split such as `48%/52% CPU/GPU` means part of it is in ordinary memory: it still
+works, only slower. If a note takes more than five minutes, Vanilla stops waiting and the Studio
+agent writes it.
+
+**On a 16 GB Mac:** the memory is shared between macOS, the apps, Claude Code and the Librarian's
+models. Only the small `gemma3:4b` would fit beside them, it writes weaker notes, and the saving per
+note is small. Leaving it off costs nothing: Studio writes the note as it always has.
+
 Two more settings exist; leave them alone unless you need them:
 
 | Setting | Default | Meaning |
