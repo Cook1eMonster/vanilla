@@ -37,6 +37,7 @@ class AgentRunRequest:
     model: str = ""
     effort: str = ""
     session_name: str = ""
+    session_id: str = ""  # a UUID the launcher chose, so it can find this session's saved transcript later
     mcp_config_path: Path | None = None
     allowed_write_file: str = ""
     remote_control: bool = False
