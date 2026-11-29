@@ -44,8 +44,18 @@ INSTRUCTIONS = (
 )
 
 
-def _librarian_for(cfg: VanillaConfig, home: Path) -> BuiltinLibrarian | None:
-    if cfg.tools.librarian_mode == "disabled" or not cfg.project:
+def _librarian_for(
+    cfg: VanillaConfig, home: Path, *, shelf: str | None = None
+) -> BuiltinLibrarian | None:
+    if cfg.tools.librarian_mode == "disabled":
+        return None
+    if shelf:
+        shelf_path = cfg.tools.resolve_shelf_path(shelf)
+        if not shelf_path:
+            return None
+        db = home / "librarian" / f"shelf-{shelf}.sqlite"
+        return BuiltinLibrarian(shelf_path, db, is_shelf=True)
+    if not cfg.project:
         return None
     db = home / "librarian" / f"{cfg.project.name}.sqlite"
     return BuiltinLibrarian(Path(cfg.project.path), db, preset=cfg.behavior_preset())
@@ -122,14 +132,20 @@ def build_mcp_server(cfg: VanillaConfig | None = None, home: Path | None = None)
         _track("search_code", query, len(hits), t0)
         return json.dumps(hits, indent=2) if hits else "No matching code found."
 
-    @mcp.tool(description="Search indexed documentation and specification files.")
-    def search_docs(query: str, limit: int | None = None) -> str:
+    @mcp.tool(
+        description="Search indexed documentation/specs, OR an isolated Librarian reference shelf "
+        "(pass shelf='web-guidance' for on-demand excerpts of the 212-page Modern Web Guidance without bloating context)."
+    )
+    def search_docs(query: str, shelf: str | None = None, limit: int | None = None) -> str:
         t0 = time.monotonic()
-        lib = _librarian_for(config, resolved_home)
+        lib = _librarian_for(config, resolved_home, shelf=shelf)
         if not lib:
+            if shelf:
+                return f"Librarian shelf '{shelf}' is not installed/configured on disk."
             return "Librarian is disabled or no project is configured. Read files directly."
         hits = lib.search_files(query, kinds=("doc", "spec"), exclude_tests=False, limit=limit)
-        _track("search_docs", query, len(hits), t0)
+        label = f"shelf:{shelf}:{query}" if shelf else query
+        _track("search_docs", label, len(hits), t0)
         return json.dumps(hits, indent=2) if hits else "No matching docs or specs found."
 
     @mcp.tool(description="Search git commit history to learn why code or safeguards exist.")
@@ -172,25 +188,31 @@ def build_mcp_server(cfg: VanillaConfig | None = None, home: Path | None = None)
         _track("related_files", path, len(hits), t0)
         return json.dumps(hits, indent=2) if hits else f"No co-change history found for '{path}'."
 
-    @mcp.tool(description="Incrementally re-index the configured project repository.")
-    def refresh_index() -> str:
+    @mcp.tool(description="Incrementally re-index the configured project repository or a named Librarian shelf (e.g. shelf='web-guidance').")
+    def refresh_index(shelf: str | None = None) -> str:
         t0 = time.monotonic()
-        lib = _librarian_for(config, resolved_home)
+        lib = _librarian_for(config, resolved_home, shelf=shelf)
         if not lib:
-            return "Librarian is disabled or no project is configured."
+            return f"Librarian {'shelf ' + repr(shelf) if shelf else 'project'} is not configured or missing on disk."
         stats = lib.refresh()
-        _track("refresh_index", "refresh", stats["indexed"], t0)
+        _track("refresh_index", shelf or "project", stats["indexed"], t0)
         return json.dumps(stats, indent=2)
 
-    @mcp.tool(description="Show Librarian index status and configured project posture.")
+    @mcp.tool(description="Show Librarian index status, configured project posture, and available reference shelves (e.g. web-guidance).")
     def index_status() -> str:
         t0 = time.monotonic()
         lib = _librarian_for(config, resolved_home)
-        if not lib:
-            return json.dumps({"indexed": False, "librarian_mode": config.tools.librarian_mode})
-        status = lib.status()
+        proj_status = lib.status() if lib else {"indexed": False, "librarian_mode": config.tools.librarian_mode}
+        shelves_status: dict[str, object] = {}
+        for s_name, s_cfg in config.tools.shelves.items():
+            s_lib = _librarian_for(config, resolved_home, shelf=s_name)
+            shelves_status[s_name] = (
+                {**s_lib.status(), "description": s_cfg.description}
+                if s_lib
+                else {"indexed": False, "available_on_disk": False, "description": s_cfg.description}
+            )
         _track("index_status", "", 1, t0)
-        return json.dumps(status, indent=2)
+        return json.dumps({"project": proj_status, "shelves": shelves_status}, indent=2)
 
     @mcp.tool(description="Return measured light workflow metrics for the last N days (runs, retries, context fill, tool usage).")
     def metrics_summary(days: int = 7) -> str:

@@ -136,6 +136,14 @@ def test_builtin_librarian_and_mcp_tools(tmp_path: Path) -> None:
         onboarded=True,
         project=ProjectConfig(name="demo", path=str(repo), project_type=ProjectType.BROWNFIELD),
     )
+    # Attach a mock 212-page web-guidance shelf folder and verify isolated on-demand querying
+    shelf_dir = tmp_path / "modern-web-guidance"
+    shelf_dir.mkdir()
+    (shelf_dir / "dialogs.md").write_text(
+        "# Native Dialogs & Popovers\nUse `<dialog>` with `closedby='any'` for light dismiss.\n",
+        encoding="utf-8",
+    )
+    cfg.tools.shelves["web-guidance"].folder = str(shelf_dir)
     mcp = build_mcp_server(cfg=cfg, home=home)
 
     async def _exercise_mcp() -> None:
@@ -154,5 +162,13 @@ def test_builtin_librarian_and_mcp_tools(tmp_path: Path) -> None:
             {"title": "Support custom commit templates", "description": "Allow team PR conventions."},
         )
         assert "Support custom commit templates" in str(imp_res)
+
+        # Refresh and query the isolated web-guidance shelf without polluting project searches
+        ref_res = await mcp.call_tool("refresh_index", {"shelf": "web-guidance"})
+        assert '"indexed": 1' in str(ref_res)
+        shelf_hits = await mcp.call_tool("search_docs", {"query": "dialog light dismiss", "shelf": "web-guidance"})
+        assert "dialogs.md" in str(shelf_hits)
+        proj_hits = await mcp.call_tool("search_docs", {"query": "dialog light dismiss"})
+        assert "dialogs.md" not in str(proj_hits)
 
     asyncio.run(_exercise_mcp())

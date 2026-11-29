@@ -21,6 +21,7 @@ from vanilla.config import BehaviorPreset, ProjectType, preset_for
 SKIP_DIRS = {
     ".git", "node_modules", ".venv", "venv", "__pycache__", ".next",
     "dist", "build", "target", ".pytest_cache", ".ruff_cache", ".vanilla",
+    "modern-web-guidance",  # stored once on its own isolated Librarian shelf, never duplicated per project
 }
 DOC_EXTS = {".md", ".rst", ".txt"}
 CODE_EXTS = {
@@ -113,12 +114,21 @@ def extract_outline(content: str) -> list[tuple[int, str, str]]:
 
 
 class BuiltinLibrarian:
-    """Lightweight local repository index for denoising search."""
+    """Lightweight local repository or reference-shelf index for denoising search."""
 
-    def __init__(self, repo_path: Path, db_path: Path, preset: BehaviorPreset | None = None):
+    def __init__(
+        self,
+        repo_path: Path,
+        db_path: Path,
+        preset: BehaviorPreset | None = None,
+        *,
+        is_shelf: bool = False,
+    ):
         self.repo_path = repo_path.expanduser().resolve()
         self.db_path = db_path
-        self.preset = preset or preset_for(ProjectType.GREENFIELD)
+        # Reference shelves (like 212-page modern-web-guidance) always default to `mature` surgical caps.
+        self.preset = preset or preset_for(ProjectType.MATURE if is_shelf else ProjectType.GREENFIELD)
+        self.is_shelf = is_shelf
 
     def refresh(self, max_file_kb: int = 300, max_commits: int = 300) -> dict[str, int]:
         if not self.repo_path.exists():
@@ -134,7 +144,8 @@ class BuiltinLibrarian:
                 for row in con.execute("SELECT path, sha256 FROM files").fetchall()
             }
             for root, dirs, filenames in os.walk(self.repo_path):
-                dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+                skip = SKIP_DIRS - {"modern-web-guidance"} if self.is_shelf else SKIP_DIRS
+                dirs[:] = [d for d in dirs if d not in skip]
                 for fname in filenames:
                     full = Path(root) / fname
                     ext = full.suffix.lower()
@@ -153,7 +164,7 @@ class BuiltinLibrarian:
                         unchanged += 1
                         continue
                     text = raw.decode("utf-8", errors="replace")
-                    kind = _classify_kind(rel)
+                    kind = "doc" if self.is_shelf else _classify_kind(rel)
                     n_lines = text.count("\n") + 1
                     con.execute("DELETE FROM files WHERE path = ?", (rel,))
                     con.execute("DELETE FROM files_fts WHERE path = ?", (rel,))
@@ -179,7 +190,7 @@ class BuiltinLibrarian:
                 con.execute("DELETE FROM symbols WHERE path = ?", (old_path,))
                 removed += 1
 
-            commits_indexed = self._index_git_history(con, max_commits=max_commits)
+            commits_indexed = 0 if self.is_shelf else self._index_git_history(con, max_commits=max_commits)
             con.execute(
                 "INSERT OR REPLACE INTO meta(key, value) VALUES ('indexed_at', ?)",
                 (datetime.now(UTC).isoformat(timespec="seconds"),),

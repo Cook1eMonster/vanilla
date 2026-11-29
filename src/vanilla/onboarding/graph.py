@@ -879,7 +879,7 @@ def build_onboarding_graph(
                 )
                 generated.append(wf)
 
-        # Build initial built-in Librarian index if enabled and project path exists
+        # Build initial built-in Librarian index (project + any detected reference shelves like web-guidance)
         if cfg.tools.librarian_mode == "builtin" and cfg.project and Path(cfg.project.path).is_dir():
             lib = BuiltinLibrarian(
                 Path(cfg.project.path),
@@ -893,6 +893,23 @@ def build_onboarding_graph(
                 )
             except Exception as exc:
                 prompter.show_info(f"Librarian initial index skipped: {exc}")
+
+        if cfg.tools.librarian_mode == "builtin":
+            for s_name in cfg.tools.shelves:
+                s_path = cfg.tools.resolve_shelf_path(s_name)
+                if s_path:
+                    try:
+                        s_lib = BuiltinLibrarian(
+                            s_path,
+                            resolved_home / "librarian" / f"shelf-{s_name}.sqlite",
+                            is_shelf=True,
+                        )
+                        s_stats = s_lib.refresh()
+                        prompter.show_info(
+                            f"Librarian shelf '{s_name}' indexed {s_stats['indexed']} reference files (queried on demand)."
+                        )
+                    except Exception:
+                        pass
 
         return {
             "config_saved_path": str(saved_cfg),

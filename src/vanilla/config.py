@@ -248,6 +248,28 @@ class WeeklyRoutineConfig(BaseModel):
     config_tuning_allowed: bool = True
 
 
+class ShelfConfig(BaseModel):
+    """An isolated, read-only reference folder stored by the Librarian (e.g. 212-page web-guidance)."""
+
+    folder: str = ""
+    description: str = ""
+    auto_detect_paths: list[str] = Field(default_factory=list)
+
+
+def default_shelves() -> dict[str, ShelfConfig]:
+    return {
+        "web-guidance": ShelfConfig(
+            folder="",
+            description="212-page Modern Web Guidance reference (stored in Librarian, queried on demand via shelf='web-guidance')",
+            auto_detect_paths=[
+                "~/.claude/plugins/marketplaces/googlechrome/skills/modern-web-guidance",
+                "~/.gemini/config/plugins/modern-web-guidance-plugin/skills/modern-web-guidance",
+                "~/.vanilla/shelves/modern-web-guidance",
+            ],
+        )
+    }
+
+
 class ToolsConfig(BaseModel):
     clock_enabled: bool = True
     calculator_enabled: bool = True
@@ -258,12 +280,24 @@ class ToolsConfig(BaseModel):
     core_instruction: str = DEFAULT_CORE_INSTRUCTION
     enforce_openspec: bool = True
     modern_web_guidance_enabled: bool = True
+    shelves: dict[str, ShelfConfig] = Field(default_factory=default_shelves)
     enforce_pr_simplify_and_review: bool = True
     enforce_moderate_fp_ddd: bool = True
     engineering_principles: list[str] = Field(
         default_factory=lambda: list(DEFAULT_ENGINEERING_PRINCIPLES)
     )
     extra_rules: list[str] = Field(default_factory=list)
+
+    def resolve_shelf_path(self, name: str) -> Path | None:
+        shelf = self.shelves.get(name)
+        if not shelf:
+            return None
+        candidates = ([shelf.folder] if shelf.folder else []) + list(shelf.auto_detect_paths)
+        for raw in candidates:
+            p = Path(raw).expanduser()
+            if p.is_dir():
+                return p.resolve()
+        return None
 
 
 class MetricsConfig(BaseModel):

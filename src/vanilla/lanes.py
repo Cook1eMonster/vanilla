@@ -290,7 +290,7 @@ def run_lane(
             else ""
         )
         web_note = (
-            "If touching HTML/CSS/client-side JS UI, consult `modern-web-guidance` first. "
+            "If touching HTML/CSS/client-side JS UI, pull only what you need from the Librarian shelf `search_docs(query=..., shelf='web-guidance')` instead of loading the full 212-page guide. "
             if cfg.tools.modern_web_guidance_enabled
             else ""
         )

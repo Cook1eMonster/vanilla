@@ -77,8 +77,9 @@ def render_agent_instructions(cfg: VanillaConfig, agent: AgentName) -> str:
     if cfg.tools.modern_web_guidance_enabled:
         lines += [
             "",
-            "## Modern Web Guidance Skill (Mandatory for Frontend / UI)",
-            "- Before writing or modifying HTML, CSS, or client-side JS/TS UI (dialogs/popovers, forms, dark mode, tables, accessibility, view transitions, images/CWV, sanitization, dates/timezones), query `modern-web-guidance` FIRST (`npx -y modern-web-guidance@latest search <topic>` or the installed plugin skill) so obsolete web patterns are never used.",
+            "## Modern Web Guidance (Stored on the Librarian's `web-guidance` Shelf)",
+            "- The Modern Web Guidance reference is ~212 pages — **never load it wholesale into context** (protect the 20%–40% context window target).",
+            f"- The Librarian stores it on an isolated read-only shelf. Whenever you touch HTML, CSS, or client-side JS/TS UI (dialogs/popovers, forms, dark mode, tables, accessibility, view transitions, images/CWV, sanitization, dates/timezones), pull out ONLY the needed excerpt via `{mcp_prefix}search_docs(query=\"<topic>\", shelf=\"web-guidance\")` (fallback CLI: `npx -y modern-web-guidance@latest search \"<topic>\"`).",
         ]
 
     if cfg.tools.enforce_pr_simplify_and_review:
@@ -203,17 +204,16 @@ def render_github_ci_workflow(stack: list[str], default_branch: str = "main") ->
 
 
 def render_modern_web_guidance_skill() -> str:
-    """Portable skill card usable by both Claude Code and Gemini CLI."""
+    """Portable skill card directing Claude Code and Gemini CLI to the Librarian's web-guidance shelf."""
     return (
         "---\n"
         "name: modern-web-guidance\n"
-        "description: Search modern HTML/CSS/client-side JS best practices before editing frontend code.\n"
+        "description: Query the Librarian's isolated `web-guidance` shelf (212-page Modern Web Guidance) on demand before editing frontend code.\n"
         "---\n\n"
-        "# Modern Web Guidance (Vanilla Skill)\n\n"
-        "Run before writing or changing any HTML, CSS, or client-side JS/TS UI:\n\n"
-        "```bash\n"
-        "npx -y modern-web-guidance@latest search \"<topic>\"\n"
-        "```\n\n"
+        "# Modern Web Guidance (Stored in Librarian Shelf)\n\n"
+        "Do **not** load all 212 pages into context. Pull out only the exact section you need before writing HTML, CSS, or client-side JS/TS:\n\n"
+        "1. **Preferred (zero context bloat):** Call Librarian MCP tool `search_docs(query=\"<topic>\", shelf=\"web-guidance\")`.\n"
+        "2. **Fallback CLI:** `npx -y modern-web-guidance@latest search \"<topic>\"`\n\n"
         "Triggers: dialogs/popovers/modals, tables, dark mode, forms/validation/autofill, accessibility, "
         "custom selects, container queries, view transitions, scroll-driven animations, Core Web Vitals, "
         "HTML sanitization, passkeys, Web Components, dates/timezones.\n"

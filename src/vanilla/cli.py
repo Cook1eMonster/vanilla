@@ -771,9 +771,19 @@ def cmd_tools_calc(
 
 
 @tools_app.command("refresh")
-def cmd_tools_refresh() -> None:
-    """Incrementally refresh the built-in Librarian index."""
+def cmd_tools_refresh(
+    shelf: str | None = typer.Option(None, "--shelf", help="Refresh a named Librarian shelf (e.g. web-guidance) instead of the project."),
+) -> None:
+    """Incrementally refresh the built-in Librarian index (project or reference shelf)."""
     cfg = load_config()
+    if shelf:
+        shelf_path = cfg.tools.resolve_shelf_path(shelf)
+        if not shelf_path:
+            console.print(f"[red]Shelf '{shelf}' not found on disk.[/red]")
+            raise typer.Exit(code=1)
+        lib = BuiltinLibrarian(shelf_path, vanilla_home() / "librarian" / f"shelf-{shelf}.sqlite", is_shelf=True)
+        console.print_json(json.dumps(lib.refresh()))
+        return
     if not cfg.project:
         console.print("[red]No project configured. Run `vanilla onboard` first.[/red]")
         raise typer.Exit(code=1)
@@ -790,9 +800,19 @@ def cmd_tools_refresh() -> None:
 def cmd_tools_search(
     query: str = typer.Argument(..., help="Search query."),
     docs: bool = typer.Option(False, "--docs", help="Search docs/specs instead of code."),
+    shelf: str | None = typer.Option(None, "--shelf", help="Query an isolated Librarian reference shelf (e.g. web-guidance)."),
 ) -> None:
-    """Search the indexed repository with the built-in Librarian."""
+    """Search the indexed repository or an isolated Librarian reference shelf."""
     cfg = load_config()
+    if shelf:
+        shelf_path = cfg.tools.resolve_shelf_path(shelf)
+        if not shelf_path:
+            console.print(f"[red]Shelf '{shelf}' not found on disk.[/red]")
+            raise typer.Exit(code=1)
+        lib = BuiltinLibrarian(shelf_path, vanilla_home() / "librarian" / f"shelf-{shelf}.sqlite", is_shelf=True)
+        hits = lib.search_files(query, kinds=("doc", "spec"), exclude_tests=False)
+        console.print_json(json.dumps(hits))
+        return
     if not cfg.project:
         console.print("[red]No project configured.[/red]")
         raise typer.Exit(code=1)
@@ -807,6 +827,26 @@ def cmd_tools_search(
         else lib.search_files(query, kinds=("app", "test"), exclude_tests=True)
     )
     console.print_json(json.dumps(hits))
+
+
+@tools_app.command("shelves")
+def cmd_tools_shelves() -> None:
+    """List isolated reference shelves stored by the Librarian (e.g. 212-page web-guidance)."""
+    cfg = load_config()
+    table = Table(title="Librarian Reference Shelves")
+    table.add_column("Shelf", style="bold cyan")
+    table.add_column("Status")
+    table.add_column("Path / Details")
+    for name, scfg in cfg.tools.shelves.items():
+        path = cfg.tools.resolve_shelf_path(name)
+        if path:
+            lib = BuiltinLibrarian(path, vanilla_home() / "librarian" / f"shelf-{name}.sqlite", is_shelf=True)
+            st = lib.status()
+            state = f"[green]indexed ({st.get('files', 0)} files)[/green]" if st.get("indexed") else "[yellow]on disk (run refresh)[/yellow]"
+            table.add_row(name, state, str(path))
+        else:
+            table.add_row(name, "[dim]not found on disk[/dim]", scfg.description)
+    console.print(table)
 
 
 # ------------------------------------------------------------------ metrics, observe, improve
