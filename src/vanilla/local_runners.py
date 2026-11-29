@@ -26,12 +26,22 @@ from typing import Any
 
 import yaml
 
-from vanilla.config import HardwareProfile, LocalRunnersConfig, VanillaConfig, vanilla_home
+from vanilla.agents.base import AgentRunRequest, RunMode
+from vanilla.agents.registry import get_backend
+from vanilla.config import (
+    AgentName,
+    HardwareProfile,
+    LocalRunnersConfig,
+    VanillaConfig,
+    vanilla_home,
+)
 from vanilla.resource_monitor import (
     ThrottleDecision,
+    diagnose_system_issues,
     evaluate_throttle,
     sample_system_resources,
 )
+from vanilla.tools.clock import clock_now
 
 VANILLA_RUNNER_LABEL = "vanilla.managed=true"
 MIN_RUNNER_RAM_GB = 12.0
@@ -253,12 +263,18 @@ def sync_runners_with_throttle(
     dry_run: bool = False,
     runner_fn: Callable[[list[str]], tuple[int, str]] | None = None,
 ) -> dict[str, Any]:
-    """Closed-loop feedback step: adjust ONLY `vanilla.managed=true` Docker runner containers
-    to match the Resource Monitor's live `ThrottleDecision`:
+    """Closed-loop feedback step: disable, throttle, or re-enable ONLY `vanilla.managed=true`
+    Docker runner containers to match the Resource Monitor's live `ThrottleDecision`:
 
-      - `standstill` -> `docker pause` all running Vanilla runners (0% CPU/GPU while gaming!)
-      - `throttled`  -> `docker update --cpus <half>` on running Vanilla runners
-      - `full_speed` -> `docker unpause` paused Vanilla runners & restore optimal `--cpus`
+      - `standstill` (gaming / GPU busy / low RAM / manual pause):
+          * `disable_on_standstill=True` (default): `docker stop` frees 100% of RAM, CPU & GPU!
+          * `disable_on_standstill=False`: `docker pause` freezes CPU at 0%.
+      - `throttled` (elevated CPU):
+          * If >1 runner is active, disables excess runners (`docker stop`) leaving 1 active,
+            and halves `--cpus` on the remaining runner.
+      - `full_speed` (PC comfortably free):
+          * Re-enables disabled/stopped (`docker start`) and paused (`docker unpause`) Vanilla
+            runners and restores optimal `--cpus`.
     """
     status = inspect_docker_status(runner_fn=runner_fn)
     if not status.installed or not status.daemon_running:
@@ -276,35 +292,80 @@ def sync_runners_with_throttle(
         if runner_fn is not None:
             return runner_fn(cmd)
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
             return proc.returncode, (proc.stdout or proc.stderr or "").strip()
         except (OSError, subprocess.TimeoutExpired) as exc:
             return 1, str(exc)
 
     full_cpus = max(0.5, float(cfg.local_runners.cpus_per_runner))
     throttled_cpus = max(0.5, round(full_cpus / 2.0, 2))
+    disable_mode = cfg.local_runners.disable_on_standstill
     actions: list[dict[str, Any]] = []
+
+    running_containers = [c for c in status.managed_containers if c.status == "running"]
 
     for c in status.managed_containers:
         if decision.state == "standstill":
-            if c.status == "running":
+            if disable_mode and c.status in ("running", "paused"):
+                cmd = ["docker", "stop", c.name]
+                rc, out = _exec(cmd)
+                actions.append(
+                    {"container": c.name, "action": "disable_stop", "command": cmd, "ok": rc == 0, "output": out}
+                )
+            elif not disable_mode and c.status == "running":
                 cmd = ["docker", "pause", c.name]
                 rc, out = _exec(cmd)
-                actions.append({"container": c.name, "action": "pause", "command": cmd, "ok": rc == 0, "output": out})
+                actions.append(
+                    {"container": c.name, "action": "pause", "command": cmd, "ok": rc == 0, "output": out}
+                )
         elif decision.state == "throttled":
             if c.status == "running":
-                cmd = ["docker", "update", "--cpus", f"{throttled_cpus:g}", c.name]
-                rc, out = _exec(cmd)
-                actions.append({"container": c.name, "action": "throttle_cpus", "cpus": throttled_cpus, "command": cmd, "ok": rc == 0, "output": out})
-        else:  # full_speed
-            if c.status == "paused":
+                # Keep at most 1 runner alive under load (disable extras to reclaim RAM/CPU)
+                if len(running_containers) > 1 and c is not running_containers[0]:
+                    cmd = ["docker", "stop", c.name]
+                    rc, out = _exec(cmd)
+                    actions.append(
+                        {"container": c.name, "action": "disable_excess", "command": cmd, "ok": rc == 0, "output": out}
+                    )
+                else:
+                    cmd = ["docker", "update", "--cpus", f"{throttled_cpus:g}", c.name]
+                    rc, out = _exec(cmd)
+                    actions.append(
+                        {
+                            "container": c.name,
+                            "action": "throttle_cpus",
+                            "cpus": throttled_cpus,
+                            "command": cmd,
+                            "ok": rc == 0,
+                            "output": out,
+                        }
+                    )
+        else:  # full_speed -> re-enable disabled/stopped and paused runners + restore full CPUs
+            if c.status in ("exited", "created", "stopped"):
+                cmd_st = ["docker", "start", c.name]
+                rc_s, out_s = _exec(cmd_st)
+                actions.append(
+                    {"container": c.name, "action": "reenable_start", "command": cmd_st, "ok": rc_s == 0, "output": out_s}
+                )
+            elif c.status == "paused":
                 cmd_unp = ["docker", "unpause", c.name]
                 rc_u, out_u = _exec(cmd_unp)
-                actions.append({"container": c.name, "action": "unpause", "command": cmd_unp, "ok": rc_u == 0, "output": out_u})
-            if c.status in ("running", "paused"):
+                actions.append(
+                    {"container": c.name, "action": "unpause", "command": cmd_unp, "ok": rc_u == 0, "output": out_u}
+                )
+            if c.status in ("running", "paused", "exited", "created", "stopped"):
                 cmd_rst = ["docker", "update", "--cpus", f"{full_cpus:g}", c.name]
                 rc_r, out_r = _exec(cmd_rst)
-                actions.append({"container": c.name, "action": "restore_cpus", "cpus": full_cpus, "command": cmd_rst, "ok": rc_r == 0, "output": out_r})
+                actions.append(
+                    {
+                        "container": c.name,
+                        "action": "restore_cpus",
+                        "cpus": full_cpus,
+                        "command": cmd_rst,
+                        "ok": rc_r == 0,
+                        "output": out_r,
+                    }
+                )
 
     return {
         "state": decision.state,
@@ -312,6 +373,137 @@ def sync_runners_with_throttle(
         "containers_seen": len(status.managed_containers),
         "actions": actions,
         "reasons": decision.reasons,
+    }
+
+
+def cheap_model_for(cfg: VanillaConfig, agent: AgentName) -> str:
+    """Return the configured ultra-cheap model for hourly triage (Haiku for Claude, Flash-Lite for Gemini)."""
+    defaults = {"claude": "claude-haiku-4-5", "gemini": "gemini-2.5-flash-lite"}
+    return cfg.local_runners.hourly_cheap_models.get(agent.value) or defaults[agent.value]
+
+
+def run_hourly_resource_check(
+    cfg: VanillaConfig,
+    *,
+    skip_agent: bool = False,
+    force_ai: bool = False,
+    dry_run: bool = False,
+    agent_override: AgentName | None = None,
+    home: Path | None = None,
+    runner_fn: Callable[[list[str]], tuple[int, str]] | None = None,
+) -> dict[str, Any]:
+    """Run the once-per-hour Resource Monitor + Docker Runner disable/re-enable check.
+
+    Token economy:
+      - Deterministic Python measures resources, disables/re-enables runners, and flags diagnostics (0 tokens).
+      - Calls a cheap fast model (Claude Haiku or Gemini Flash-Lite) ONLY when a diagnostic issue or
+        runner state change occurred (or when `force_ai=True`), keeping token spend near zero on quiet hours.
+    """
+    resolved_home = home or vanilla_home()
+    anchor = Path(cfg.project.path) if (cfg.project and Path(cfg.project.path).is_dir()) else Path.cwd()
+    now = clock_now()
+
+    snap = sample_system_resources(cfg.resource_guard, disk_path=anchor, home=resolved_home)
+    decision = evaluate_throttle(
+        snap, cfg.resource_guard, base_workers=cfg.hardware.recommended_test_workers
+    )
+    issues = diagnose_system_issues(snap, cfg.resource_guard)
+    sync_res = sync_runners_with_throttle(cfg, decision, dry_run=dry_run, runner_fn=runner_fn)
+
+    agent = agent_override or cfg.user.primary_agent
+    cheap_model = cheap_model_for(cfg, agent)
+    ai_note = ""
+    ai_invoked = False
+
+    should_call_ai = (not skip_agent) and (force_ai or bool(issues) or bool(sync_res["actions"]))
+    if should_call_ai and not dry_run:
+        backend = get_backend(agent)
+        if backend.find_binary():
+            summary_facts = (
+                f"Time: {now['local_human']}\n"
+                f"Throttle state: {decision.state} ({'; '.join(decision.reasons)})\n"
+                f"CPU: {snap.cpu_pct}% | RAM free: {snap.ram_available_gb}/{snap.ram_total_gb} GB | Disk free: {snap.disk_free_gb} GB\n"
+                f"Runner actions: {len(sync_res['actions'])}\n"
+                f"Issues: {[f'{i.severity}:{i.title} - {i.detail}' for i in issues]}\n"
+            )
+            prompt = (
+                f"{cfg.tools.core_instruction}\n"
+                "You are Vanilla's hourly PC health & runner triage assistant (cheap fast model).\n"
+                "Read the exact telemetry below and output at most 5 concise plain-English bullet lines: "
+                "what changed, whether any process/thermal issue needs the user's attention, and one clear next step.\n\n"
+                + summary_facts
+            )
+            res = backend.run(
+                AgentRunRequest(
+                    prompt=prompt,
+                    cwd=resolved_home,
+                    mode=RunMode.READ_ONLY,
+                    model=cheap_model,
+                    session_name="hourly-resource-check",
+                )
+            )
+            ai_invoked = True
+            ai_note = (res.stdout or "").strip()[:1200]
+
+    reports_dir = resolved_home / "reports"
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    report_path = reports_dir / "hourly-resources-latest.md"
+    lines = [
+        f"# Hourly Resource & Runner Check — {now['local_human']}",
+        "",
+        f"- **Auto-Throttle State:** `{decision.state.upper()}` ({'; '.join(decision.reasons)})",
+        f"- **Host:** CPU {snap.cpu_pct:.1f}% | RAM {snap.ram_available_gb:.1f}/{snap.ram_total_gb:.1f} GB free | Disk {snap.disk_free_gb:.1f} GB free",
+        f"- **Managed Runners:** {sync_res['containers_seen']} seen | {len(sync_res['actions'])} action(s)",
+        f"- **Cheap Triage Model:** `{agent.value}/{cheap_model}` (invoked={ai_invoked})",
+        "",
+        "## Runner Actions",
+        *(
+            [f"- `{a['container']}` -> `{a['action']}` (ok={a['ok']})" for a in sync_res["actions"]]
+            or ["- None needed."]
+        ),
+        "",
+        "## Flagged PC Diagnostics",
+        *(
+            [f"- **[{i.severity.upper()}] {i.title}:** {i.detail} ({i.suggestion})" for i in issues]
+            or ["- Clean: no issues detected."]
+        ),
+    ]
+    if ai_note:
+        lines += ["", f"## Triage Summary ({cheap_model})", ai_note]
+    lines.append("")
+    report_path.write_text("\n".join(lines), encoding="utf-8")
+
+    return {
+        "checked_at": now["local_iso"],
+        "state": decision.state,
+        "cheap_model": f"{agent.value}/{cheap_model}",
+        "ai_invoked": ai_invoked,
+        "actions": sync_res["actions"],
+        "diagnostics_count": len(issues),
+        "report_path": str(report_path),
+    }
+
+
+def render_hourly_runner_schedule(cfg: VanillaConfig) -> dict[str, Any]:
+    """Generate once-per-hour OS schedule commands (cron, systemd timer, Windows Task Scheduler)."""
+    mins = max(5, min(1440, cfg.local_runners.hourly_check_interval_min))
+    cron_expr = "0 * * * *" if mins == 60 else (f"*/{mins} * * * *" if mins < 60 else f"0 */{max(1, mins // 60)} * * *")
+    cmd = "vanilla runners hourly"
+    return {
+        "interval_min": mins,
+        "cheap_models": cfg.local_runners.hourly_cheap_models,
+        "cron": f"{cron_expr} {cmd}",
+        "systemd_timer": (
+            "[Unit]\nDescription=Vanilla Hourly Resource & Local Runner Auto-Throttle Check\n\n"
+            "[Timer]\n"
+            + ("OnCalendar=hourly\n" if mins == 60 else f"OnUnitActiveSec={mins}m\n")
+            + "Persistent=true\n\n[Install]\nWantedBy=timers.target\n"
+        ),
+        "windows_powershell": (
+            f'$action = New-ScheduledTaskAction -Execute "vanilla" -Argument "runners hourly"\n'
+            f'$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes {mins})\n'
+            'Register-ScheduledTask -TaskName "Vanilla-Hourly-Runners" -Action $action -Trigger $trigger -Force'
+        ),
     }
 
 

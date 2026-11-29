@@ -55,6 +55,8 @@ from vanilla.local_runners import (
     compute_optimal_runner_plan,
     inspect_docker_status,
     local_runners_config_from_plan,
+    render_hourly_runner_schedule,
+    run_hourly_resource_check,
     run_runner_feedback_loop,
     sizing_plan_to_dict,
     sync_runners_with_throttle,
@@ -655,6 +657,47 @@ def cmd_runners_watch(
         run_runner_feedback_loop(cfg, once=once, every_sec=every, dry_run=dry_run, log_fn=console.print)
     except KeyboardInterrupt:
         console.print("[green]Runner auto-throttle feedback loop stopped.[/green]")
+
+
+@runners_app.command("hourly")
+def cmd_runners_hourly(
+    skip_agent: bool = typer.Option(False, "--skip-agent", help="Run deterministic telemetry + docker stop/start sync only (0 AI tokens)."),
+    force_ai: bool = typer.Option(False, "--force-ai", help="Invoke the cheap model (Claude Haiku / Gemini Flash-Lite) even when quiet."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Preview container disable/re-enable actions without executing."),
+    agent: AgentName | None = typer.Option(None, "--agent", help="Override agent (claude -> Haiku, gemini -> Flash-Lite)."),
+) -> None:
+    """Once-per-hour check: disable/re-enable Docker runners to privilege gaming/PC use + cheap-model triage (Haiku / Flash-Lite)."""
+    cfg = load_config()
+    res = run_hourly_resource_check(
+        cfg,
+        skip_agent=skip_agent,
+        force_ai=force_ai,
+        dry_run=dry_run,
+        agent_override=agent,
+    )
+    console.print(
+        f"[green]Hourly check complete:[/green] state={res['state'].upper()} | "
+        f"actions={len(res['actions'])} | diagnostics={res['diagnostics_count']} | "
+        f"cheap_model={res['cheap_model']} (invoked={res['ai_invoked']})"
+    )
+    console.print(f"  Report: {res['report_path']}")
+
+
+@runners_app.command("schedule")
+def cmd_runners_schedule() -> None:
+    """Print copy-paste hourly cron, systemd timer, and Windows Task Scheduler commands for `vanilla runners hourly`."""
+    cfg = load_config()
+    info = render_hourly_runner_schedule(cfg)
+    console.print(
+        Panel(
+            f"Interval: every {info['interval_min']} min | Cheap triage models: {info['cheap_models']}\n\n"
+            f"[bold]Cron (Linux/macOS/WSL):[/bold]\n{info['cron']}\n\n"
+            f"[bold]systemd user timer:[/bold]\n{info['systemd_timer']}\n"
+            f"[bold]Windows PowerShell:[/bold]\n{info['windows_powershell']}",
+            title="[bold cyan]Hourly Resource & Runner Auto-Throttle Schedule[/bold cyan]",
+            expand=False,
+        )
+    )
 
 
 @skills_app.command("list")

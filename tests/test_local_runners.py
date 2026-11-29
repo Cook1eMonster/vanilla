@@ -21,8 +21,11 @@ from vanilla.config import (
 )
 from vanilla.installer import build_install_plan
 from vanilla.local_runners import (
+    cheap_model_for,
     compute_optimal_runner_plan,
+    render_hourly_runner_schedule,
     render_runners_compose_yaml,
+    run_hourly_resource_check,
     sync_runners_with_throttle,
     write_runners_compose,
 )
@@ -103,43 +106,77 @@ def test_closed_loop_feedback_pauses_throttles_and_unpauses_only_vanilla_contain
             return 0, "vanilla-gha-runner-1\trunning\tUp 10 minutes\nvanilla-gha-runner-2\trunning\tUp 10 minutes"
         return 0, "ok"
 
-    # 1. Gaming Mode STANDSTILL -> docker pause both Vanilla containers (0% CPU/GPU)
+    # 1. Gaming Mode STANDSTILL (default disable_on_standstill=True) -> docker stop frees 100% RAM/CPU/GPU
     standstill = ThrottleDecision(
         state="standstill", recommended_workers=0, allow_gpu_librarian=False, low_priority=True, reasons=["Game running"]
     )
-    r_pause = sync_runners_with_throttle(cfg, standstill, runner_fn=_mock_docker_running)
-    assert r_pause["docker_ready"] is True
-    assert [a["action"] for a in r_pause["actions"]] == ["pause", "pause"]
-    assert ["docker", "pause", "vanilla-gha-runner-1"] in executed
-    assert ["docker", "pause", "vanilla-gha-runner-2"] in executed
+    r_stop = sync_runners_with_throttle(cfg, standstill, runner_fn=_mock_docker_running)
+    assert r_stop["docker_ready"] is True
+    assert [a["action"] for a in r_stop["actions"]] == ["disable_stop", "disable_stop"]
+    assert ["docker", "stop", "vanilla-gha-runner-1"] in executed
+    assert ["docker", "stop", "vanilla-gha-runner-2"] in executed
 
-    # 2. Elevated CPU THROTTLED -> docker update --cpus 2 (half of 4.0)
+    # 2. Elevated CPU THROTTLED -> keeps 1 runner at half CPUs (2) and disables excess runner #2
     executed.clear()
     throttled = ThrottleDecision(
         state="throttled", recommended_workers=2, allow_gpu_librarian=False, low_priority=True, reasons=["CPU 80%"]
     )
     r_th = sync_runners_with_throttle(cfg, throttled, runner_fn=_mock_docker_running)
-    assert [a["action"] for a in r_th["actions"]] == ["throttle_cpus", "throttle_cpus"]
+    assert [a["action"] for a in r_th["actions"]] == ["throttle_cpus", "disable_excess"]
     assert ["docker", "update", "--cpus", "2", "vanilla-gha-runner-1"] in executed
+    assert ["docker", "stop", "vanilla-gha-runner-2"] in executed
 
-    # 3. PC Free FULL SPEED after gaming -> docker unpause + restore --cpus 4
+    # 3. PC Free FULL SPEED after gaming -> re-enables stopped runner (`docker start`) & unpauses paused runner + restores --cpus 4
     executed.clear()
 
-    def _mock_docker_paused(cmd: list[str]) -> tuple[int, str]:
+    def _mock_docker_stopped_and_paused(cmd: list[str]) -> tuple[int, str]:
         executed.append(cmd)
         if cmd[:2] == ["docker", "info"]:
             return 0, "27.0.3"
         if cmd[:2] == ["docker", "ps"]:
-            return 0, "vanilla-gha-runner-1\tpaused\tUp 15 minutes (Paused)"
+            return (
+                0,
+                "vanilla-gha-runner-1\texited\tExited (0) 20 minutes ago\n"
+                "vanilla-gha-runner-2\tpaused\tUp 15 minutes (Paused)",
+            )
         return 0, "ok"
 
     full = ThrottleDecision(
         state="full_speed", recommended_workers=6, allow_gpu_librarian=True, low_priority=False, reasons=["PC free"]
     )
-    r_full = sync_runners_with_throttle(cfg, full, runner_fn=_mock_docker_paused)
-    assert [a["action"] for a in r_full["actions"]] == ["unpause", "restore_cpus"]
-    assert ["docker", "unpause", "vanilla-gha-runner-1"] in executed
+    r_full = sync_runners_with_throttle(cfg, full, runner_fn=_mock_docker_stopped_and_paused)
+    assert [a["action"] for a in r_full["actions"]] == [
+        "reenable_start",
+        "restore_cpus",
+        "unpause",
+        "restore_cpus",
+    ]
+    assert ["docker", "start", "vanilla-gha-runner-1"] in executed
+    assert ["docker", "unpause", "vanilla-gha-runner-2"] in executed
     assert ["docker", "update", "--cpus", "4", "vanilla-gha-runner-1"] in executed
+
+
+def test_hourly_resource_check_cheap_models_and_schedule(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("VANILLA_SKIP_DOCKER", "1")
+    monkeypatch.setenv("VANILLA_SKIP_WSL_TASKLIST", "1")
+    from vanilla.config import AgentName
+
+    home = tmp_path / "hhome"
+    cfg = VanillaConfig(project=ProjectConfig(name="demo", path=str(tmp_path)))
+    save_config(cfg, home=home)
+
+    assert "haiku" in cheap_model_for(cfg, AgentName.CLAUDE).lower()
+    assert "flash-lite" in cheap_model_for(cfg, AgentName.GEMINI).lower()
+
+    res = run_hourly_resource_check(cfg, skip_agent=True, dry_run=True, home=home)
+    assert res["ai_invoked"] is False
+    assert Path(res["report_path"]).exists()
+    assert "Hourly Resource & Runner Check" in Path(res["report_path"]).read_text(encoding="utf-8")
+
+    sched = render_hourly_runner_schedule(cfg)
+    assert sched["cron"] == "0 * * * * vanilla runners hourly"
+    assert "OnCalendar=hourly" in sched["systemd_timer"]
+    assert "Vanilla-Hourly-Runners" in sched["windows_powershell"]
 
 
 def test_runners_cli_and_mcp_tools(tmp_path: Path, monkeypatch):
@@ -163,15 +200,26 @@ def test_runners_cli_and_mcp_tools(tmp_path: Path, monkeypatch):
     r_sync = runner.invoke(app, ["runners", "sync", "--dry-run"])
     assert r_sync.exit_code == 0, r_sync.output
 
+    r_hourly = runner.invoke(app, ["runners", "hourly", "--skip-agent", "--dry-run"])
+    assert r_hourly.exit_code == 0, r_hourly.output
+    assert "Hourly check complete" in r_hourly.output
+
+    r_sched = runner.invoke(app, ["runners", "schedule"])
+    assert r_sched.exit_code == 0, r_sched.output
+    assert "0 * * * * vanilla runners hourly" in r_sched.output
+
     mcp = build_mcp_server(cfg=cfg, home=home)
 
     async def _run():
         tools = {t.name for t in await mcp.list_tools()}
         assert "runners_plan" in tools
         assert "runners_sync_throttle" in tools
+        assert "runners_hourly_check" in tools
         _, p_out = await mcp.call_tool("runners_plan", {})
         assert "recommended_count" in json.loads(p_out["result"])
         _, s_out = await mcp.call_tool("runners_sync_throttle", {"dry_run": True})
         assert "state" in json.loads(s_out["result"])
+        _, h_out = await mcp.call_tool("runners_hourly_check", {"skip_agent": True, "dry_run": True})
+        assert "report_path" in json.loads(h_out["result"])
 
     asyncio.run(_run())

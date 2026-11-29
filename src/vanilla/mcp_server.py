@@ -37,6 +37,7 @@ from vanilla.factory_runner import save_project_blueprint
 from vanilla.local_runners import (
     compute_optimal_runner_plan,
     inspect_docker_status,
+    run_hourly_resource_check,
     sizing_plan_to_dict,
     sync_runners_with_throttle,
 )
@@ -677,6 +678,17 @@ def build_mcp_server(cfg: VanillaConfig | None = None, home: Path | None = None)
         )
         res = sync_runners_with_throttle(config, decision, dry_run=dry_run)
         _track("runners_sync_throttle", decision.state, len(res["actions"]), t0)
+        return json.dumps(res, indent=2)
+
+    @mcp.tool(
+        description="Run the once-per-hour Resource Monitor + Docker Runner disable/re-enable check (uses cheap Claude Haiku / Gemini Flash-Lite only when issues or state changes occur)."
+    )
+    def runners_hourly_check(skip_agent: bool = True, dry_run: bool = True) -> str:
+        t0 = time.monotonic()
+        res = run_hourly_resource_check(
+            config, skip_agent=skip_agent, dry_run=dry_run, home=resolved_home
+        )
+        _track("runners_hourly_check", res["state"], len(res["actions"]), t0)
         return json.dumps(res, indent=2)
 
     @mcp.tool(description="Analyze recent light metrics and propose concrete workflow improvements.")

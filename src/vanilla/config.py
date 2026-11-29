@@ -448,6 +448,15 @@ class LocalRunnersConfig(BaseModel):
     labels: list[str] = Field(default_factory=lambda: ["self-hosted", "vanilla-local"])
     ephemeral: bool = True
     throttle_feedback_enabled: bool = True
+    disable_on_standstill: bool = True  # `docker stop` frees 100% RAM/CPU/GPU; `docker start` re-enables
+    hourly_check_enabled: bool = True
+    hourly_check_interval_min: int = Field(default=60, ge=5, le=1440)
+    hourly_cheap_models: dict[str, str] = Field(
+        default_factory=lambda: {
+            "claude": "claude-haiku-4-5",
+            "gemini": "gemini-2.5-flash-lite",
+        }
+    )
 
 
 class UserProfile(BaseModel):

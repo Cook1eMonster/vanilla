@@ -49,7 +49,8 @@ Or during `vanilla onboard`, type **`? what is sentry`** at any prompt.
      vanilla benchmark --save       # test your CPU/GPU/disk speed & pick the sharpest Librarian stack
      vanilla top                    # built-in Task Manager: CPU, RAM, GPU, top processes & PC diagnostics
      vanilla runners plan --save    # size local Docker GitHub Actions runners for your PC ($0 CI bills)
-     vanilla runners watch          # live feedback loop: auto-pauses Docker runners whenever you game
+     vanilla runners schedule       # set up a light hourly auto-throttle check (uses Haiku / Flash-Lite only if needed)
+     vanilla runners hourly         # disable/re-enable Docker runners for gaming & run cheap-model PC triage
      vanilla resources pause        # instant Gaming Mode standstill (pauses lanes + Docker runners)
      vanilla resources resume       # let background lanes resume when you're done gaming
      vanilla maintain               # check disk, RAM, GPU, Docker, CLIs, Librarian shelves
