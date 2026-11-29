@@ -41,6 +41,8 @@ RELIABLE_SPECS: dict[str, str] = {
     "git": "stable",
     "gh": "stable",
     "uv": "stable",
+    "openspec": "@fission-ai/openspec@latest",
+    "modern-web-guidance": "modern-web-guidance@latest",
     "claude": "@anthropic-ai/claude-code@latest",
     "gemini": "@google/gemini-cli@latest",
     "gpu_librarian_torch": "torch>=2.6,<2.8",
@@ -218,6 +220,29 @@ def build_install_plan(
                 optional=False,
             )
         )
+
+    # 2b. Enforced out-of-the-box workflow tools: OpenSpec + Modern Web Guidance skill
+    actions.append(
+        InstallAction(
+            component="openspec",
+            reason="Spec-driven development enforced out of the box (openspec/specs & openspec/changes)",
+            version_spec=RELIABLE_SPECS["openspec"],
+            command=["npm", "install", "-g", RELIABLE_SPECS["openspec"]],
+            already_installed=_is_installed("openspec"),
+            optional=False,
+        )
+    )
+    actions.append(
+        InstallAction(
+            component="modern-web-guidance",
+            reason="Modern HTML/CSS/client-side JS best-practices skill (GoogleChrome/modern-web-guidance)",
+            version_spec=RELIABLE_SPECS["modern-web-guidance"],
+            command=["npm", "install", "-g", RELIABLE_SPECS["modern-web-guidance"]],
+            already_installed=bool(shutil.which("modern-web-guidance")),
+            optional=True,
+            notes="Also runnable on demand via `npx -y modern-web-guidance@latest search <query>`.",
+        )
+    )
 
     # 3. Hardware-matched Librarian search stack
     if include_gpu_librarian and tier == HardwareTier.GPU_WORKSTATION:

@@ -65,6 +65,32 @@ def render_agent_instructions(cfg: VanillaConfig, agent: AgentName) -> str:
     for rule in preset.recommended_rules:
         lines.append(f"- {rule}")
 
+    if cfg.tools.enforce_openspec:
+        lines += [
+            "",
+            "## Spec-Driven Development (OpenSpec — Enforced)",
+            "- Keep canonical behavior specs in `openspec/specs/` and active change proposals in `openspec/changes/`.",
+            "- Before implementing any non-trivial feature or behavior change, propose/update the OpenSpec change first and validate with `openspec validate`.",
+            "- Never hand-edit generated OpenSpec command/skill wrappers; refresh them with `npx openspec update`.",
+        ]
+
+    if cfg.tools.modern_web_guidance_enabled:
+        lines += [
+            "",
+            "## Modern Web Guidance Skill (Mandatory for Frontend / UI)",
+            "- Before writing or modifying HTML, CSS, or client-side JS/TS UI (dialogs/popovers, forms, dark mode, tables, accessibility, view transitions, images/CWV, sanitization, dates/timezones), query `modern-web-guidance` FIRST (`npx -y modern-web-guidance@latest search <topic>` or the installed plugin skill) so obsolete web patterns are never used.",
+        ]
+
+    if cfg.tools.enforce_pr_simplify_and_review:
+        lines += [
+            "",
+            "## Mandatory Pull Request Gate: Code Simplification -> Code Review",
+            "- Every pull request MUST complete these two steps in order on the pending diff BEFORE pushing or opening the PR:",
+            "  1. **Code Simplification:** Refine the pending diff for clarity, cohesion, and maintainability while keeping behavior 100% identical (moderate FP & pragmatic DDD).",
+            "  2. **Code Review:** Audit the pending diff for correctness bugs, security/edge-case flaws, OpenSpec alignment, and rule compliance; fix every validated finding.",
+            "- Only push or open the PR once both passes are clean and tests/linters pass.",
+        ]
+
     if cfg.tools.enforce_moderate_fp_ddd and cfg.tools.engineering_principles:
         lines += ["", "## Engineering Principles (Moderate FP & Pragmatic DDD)"]
         for principle in cfg.tools.engineering_principles:
@@ -176,6 +202,39 @@ def render_github_ci_workflow(stack: list[str], default_branch: str = "main") ->
     )
 
 
+def render_modern_web_guidance_skill() -> str:
+    """Portable skill card usable by both Claude Code and Gemini CLI."""
+    return (
+        "---\n"
+        "name: modern-web-guidance\n"
+        "description: Search modern HTML/CSS/client-side JS best practices before editing frontend code.\n"
+        "---\n\n"
+        "# Modern Web Guidance (Vanilla Skill)\n\n"
+        "Run before writing or changing any HTML, CSS, or client-side JS/TS UI:\n\n"
+        "```bash\n"
+        "npx -y modern-web-guidance@latest search \"<topic>\"\n"
+        "```\n\n"
+        "Triggers: dialogs/popovers/modals, tables, dark mode, forms/validation/autofill, accessibility, "
+        "custom selects, container queries, view transitions, scroll-driven animations, Core Web Vitals, "
+        "HTML sanitization, passkeys, Web Components, dates/timezones.\n"
+    )
+
+
+def render_claude_plugins_snippet() -> dict[str, object]:
+    """Recommended Claude Code plugin config (code-simplifier + GoogleChrome/modern-web-guidance)."""
+    return {
+        "enabledPlugins": {
+            "code-simplifier@claude-plugins-official": True,
+            "modern-web-guidance@googlechrome": True,
+        },
+        "extraKnownMarketplaces": {
+            "googlechrome": {
+                "source": {"source": "github", "repo": "GoogleChrome/modern-web-guidance"}
+            }
+        },
+    }
+
+
 def apply_generated_files(cfg: VanillaConfig, home: Path | None = None) -> list[Path]:
     """Write generated instructions, MCP snippets, hooks, and queue templates under Vanilla home."""
     root = home or vanilla_home()
@@ -237,6 +296,18 @@ def apply_generated_files(cfg: VanillaConfig, home: Path | None = None) -> list[
     hook_json = gen_dir / "claude-clock-hook.json"
     hook_json.write_text(json.dumps(claude_hook_snippet, indent=2) + "\n", encoding="utf-8")
     written.append(hook_json)
+
+    # 3b. Portable Modern Web Guidance skill card + Claude plugins snippet (code-simplifier + modern-web-guidance)
+    if cfg.tools.modern_web_guidance_enabled:
+        skill_dir = gen_dir / "skills" / "modern-web-guidance"
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        skill_file = skill_dir / "SKILL.md"
+        skill_file.write_text(render_modern_web_guidance_skill(), encoding="utf-8")
+        written.append(skill_file)
+
+    plugins_json = gen_dir / "claude-plugins.json"
+    plugins_json.write_text(json.dumps(render_claude_plugins_snippet(), indent=2) + "\n", encoding="utf-8")
+    written.append(plugins_json)
 
     # 4. Lane queue templates + starter CI/CD workflow (under generated/ so existing repos stay untouched unless asked)
     if cfg.project:

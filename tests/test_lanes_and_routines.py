@@ -115,10 +115,14 @@ def test_weekly_routines_dry_run_and_scheduler(tmp_path: Path) -> None:
 
     assert "Workstation Vitals" in sc_path.read_text(encoding="utf-8")
 
-    # Verify moderate FP & pragmatic DDD principles appear in generated instructions
+    # Verify OpenSpec, modern-web-guidance, PR simplify->review gate, and FP/DDD appear in generated instructions
     claude_inst = render_agent_instructions(cfg, AgentName.CLAUDE)
     gemini_inst = render_agent_instructions(cfg, AgentName.GEMINI)
     for text in (claude_inst, gemini_inst):
+        assert "OpenSpec" in text
+        assert "modern-web-guidance" in text
+        assert "Code Simplification" in text
+        assert "Code Review" in text
         assert "Pragmatic DDD" in text
         assert "Moderate FP" in text
         assert "20% and 40%" in text

@@ -48,6 +48,10 @@ CONCEPT_GLOSSARY: dict[str, str] = {
         "Dependabot watches your project's libraries for newly discovered security vulnerabilities and "
         "flags updates. Vanilla's Weekly Researcher combines Dependabot alerts with live CVE checks."
     ),
+    "openspec": (
+        "OpenSpec keeps plain-English specifications (`openspec/specs/`) and change proposals "
+        "(`openspec/changes/`) alongside your code so every feature is agreed and validated before coding."
+    ),
 }
 
 STEP_EXPLANATIONS: dict[str, str] = {

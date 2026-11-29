@@ -80,7 +80,7 @@ def discover_environment() -> EnvironmentProfile:
     for agent_name, avail in detect_installed_agents().items():
         tools[agent_name.value] = avail
 
-    for cli_name in ("git", "gh", "docker", "uv", "node", "npm"):
+    for cli_name in ("git", "gh", "docker", "uv", "node", "npm", "openspec"):
         tools[cli_name] = _probe_tool(cli_name)
 
     shell = (

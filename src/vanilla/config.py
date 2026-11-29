@@ -256,6 +256,9 @@ class ToolsConfig(BaseModel):
     mcp_host: str = "127.0.0.1"
     mcp_port: int = 8766
     core_instruction: str = DEFAULT_CORE_INSTRUCTION
+    enforce_openspec: bool = True
+    modern_web_guidance_enabled: bool = True
+    enforce_pr_simplify_and_review: bool = True
     enforce_moderate_fp_ddd: bool = True
     engineering_principles: list[str] = Field(
         default_factory=lambda: list(DEFAULT_ENGINEERING_PRINCIPLES)

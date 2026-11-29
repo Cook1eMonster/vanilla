@@ -80,6 +80,7 @@ def test_build_and_execute_install_plan_with_mock_runner() -> None:
     pending_names = [a.component for a in plan.pending_actions]
     assert "gemini" in pending_names
     assert "gh" in pending_names
+    assert "openspec" in pending_names
     assert "gpu-librarian-cuda" in pending_names
     assert "claude" not in pending_names  # already installed
 
@@ -94,6 +95,7 @@ def test_build_and_execute_install_plan_with_mock_runner() -> None:
     assert all(r.ok for r in results)
     assert len(executed) == len(pending_names)
     assert any("@google/gemini-cli@latest" in " ".join(c) for c in executed)
+    assert any("@fission-ai/openspec@latest" in " ".join(c) for c in executed)
     assert any("cu124" in " ".join(c) for c in executed)
 
 

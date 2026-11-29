@@ -248,12 +248,12 @@ def cmd_doctor() -> None:
             "[green]OK[/green]" if avail.installed else "[yellow]NOT FOUND[/yellow]",
             f"{avail.path} ({avail.version or 'installed'})" if avail.installed else f"Install: {hint}",
         )
-    for tool_name in ("git", "gh", "docker", "uv"):
+    for tool_name in ("git", "gh", "docker", "uv", "openspec"):
         av = env.tools.get(tool_name)
         table.add_row(
             f"Tool: {tool_name}",
-            "[green]OK[/green]" if (av and av.installed) else "[dim]missing[/dim]",
-            (av.version or av.path or "") if (av and av.installed) else "Optional",
+            "[green]OK[/green]" if (av and av.installed) else ("[yellow]MISSING[/yellow]" if tool_name == "openspec" else "[dim]missing[/dim]"),
+            (av.version or av.path or "") if (av and av.installed) else ("Run `vanilla setup --apply` (enforced)" if tool_name == "openspec" else "Optional"),
         )
     table.add_row(
         "Hardware",

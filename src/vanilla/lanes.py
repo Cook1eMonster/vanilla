@@ -278,6 +278,22 @@ def run_lane(
         backend = get_backend(active_agent)
         model = "" if failed_over_on_item else (nxt.model or lane.default_model)
         effort = "" if failed_over_on_item else (nxt.effort or lane.default_effort)
+        pr_gate = (
+            "Before pushing or opening your PR, you MUST run (1) code simplification on the pending diff "
+            "(keeping behavior identical) and (2) a full code review on the pending diff (fixing every validated finding). "
+            if cfg.tools.enforce_pr_simplify_and_review
+            else ""
+        )
+        openspec_note = (
+            "Follow OpenSpec (`openspec/specs/` and `openspec/changes/`) for any behavior change. "
+            if cfg.tools.enforce_openspec
+            else ""
+        )
+        web_note = (
+            "If touching HTML/CSS/client-side JS UI, consult `modern-web-guidance` first. "
+            if cfg.tools.modern_web_guidance_enabled
+            else ""
+        )
         prompt = (
             f"{cfg.tools.core_instruction}\n"
             f"You are running one unattended step in Vanilla build lane '{lane.name}' on branch '{base_branch}'.\n"
@@ -285,6 +301,7 @@ def run_lane(
             f"Task: {nxt.description}\n"
             "Do ONLY this item. Never modify another lane's folder or queue. "
             "Use the clock and calculator MCP tools for any time or math. "
+            f"{openspec_note}{web_note}{pr_gate}"
             "If you are unsure about an external library, API, or fact, use the Researcher (`research_topic`) instead of guessing. "
             "If you need a human decision, stop immediately and end your final line with: CHAIN-STOP: <question>"
         )
