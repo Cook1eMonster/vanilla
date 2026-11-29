@@ -108,6 +108,7 @@ vanilla benchmark [--save] [--json]
 vanilla top [--json]
 vanilla resources status|diagnose|pause|resume
 vanilla runners plan [--save] [--json]
+vanilla runners route [--apply] [--reset-day 15] [--allow-overage]
 vanilla runners generate
 vanilla runners sync [--dry-run]
 vanilla runners hourly [--skip-agent] [--dry-run]

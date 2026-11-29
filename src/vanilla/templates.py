@@ -194,11 +194,34 @@ def render_github_ci_workflow(
     default_branch: str = "main",
     *,
     self_hosted_labels: list[str] | None = None,
+    cloud_first_local_fallback: bool = False,
 ) -> str:
-    """Generate a clean, reliable starter GitHub Actions CI workflow tailored to the project stack."""
+    """Generate a clean, reliable starter GitHub Actions CI workflow tailored to the project stack.
+
+    When `cloud_first_local_fallback=True`, PRs use GitHub's free monthly cloud minutes (`ubuntu-latest`)
+    by default and expose a `workflow_dispatch` `runner=self-hosted` switch so failed/quota-blocked runs
+    rerun locally on Vanilla's Docker runners with zero YAML edits.
+    """
     has_python = "python" in stack
     has_node = "node/ts" in stack or "typescript" in stack
-    runs_on = f"[{', '.join(self_hosted_labels)}]" if self_hosted_labels else "ubuntu-latest"
+    if cloud_first_local_fallback and self_hosted_labels:
+        labels_json = json.dumps(self_hosted_labels)
+        runs_on = f"${{{{ inputs.runner == 'self-hosted' && fromJSON('{labels_json}') || 'ubuntu-latest' }}}}"
+        dispatch_block = (
+            "  workflow_dispatch:\n"
+            "    inputs:\n"
+            "      runner:\n"
+            "        description: 'Execution target (cloud gift first, or local Docker fallback)'\n"
+            "        required: false\n"
+            "        default: 'ubuntu-latest'\n"
+            "        type: choice\n"
+            "        options:\n"
+            "          - ubuntu-latest\n"
+            "          - self-hosted\n"
+        )
+    else:
+        runs_on = f"[{', '.join(self_hosted_labels)}]" if self_hosted_labels else "ubuntu-latest"
+        dispatch_block = ""
 
     jobs: list[str] = []
     if has_python or not has_node:
@@ -233,7 +256,8 @@ def render_github_ci_workflow(
         "  push:\n"
         f"    branches: [{default_branch}]\n"
         "  pull_request:\n"
-        f"    branches: [{default_branch}]\n\n"
+        f"    branches: [{default_branch}]\n"
+        f"{dispatch_block}\n"
         "concurrency:\n"
         "  group: ci-${{ github.ref }}\n"
         "  cancel-in-progress: true\n\n"
@@ -388,6 +412,10 @@ def apply_generated_files(cfg: VanillaConfig, home: Path | None = None) -> list[
                 cfg.project.stack,
                 cfg.project.default_branch,
                 self_hosted_labels=cfg.local_runners.labels if cfg.local_runners.enabled else None,
+                cloud_first_local_fallback=(
+                    cfg.local_runners.enabled
+                    and cfg.local_runners.routing_mode == "cloud_first_local_fallback"
+                ),
             ),
             encoding="utf-8",
         )

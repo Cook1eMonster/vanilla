@@ -444,6 +444,12 @@ class LocalRunnersConfig(BaseModel):
     """Hardware-sized local Docker GitHub Actions runners wired to Resource Monitor auto-throttle."""
 
     enabled: bool = False
+    routing_mode: Literal["cloud_first_local_fallback", "local_always", "cloud_only"] = (
+        "cloud_first_local_fallback"
+    )
+    billing_reset_day: int | None = Field(default=None, ge=1, le=31)
+    fallback_threshold_pct: float = Field(default=0.95, ge=0.5, le=1.0)
+    allow_paid_github_overage: bool = False  # True if user bought paid minutes and wants cloud to keep running
     runner_count: int = Field(default=1, ge=0, le=6)
     cpus_per_runner: float = Field(default=2.0, ge=0.5, le=16.0)
     memory_gb_per_runner: float = Field(default=4.0, ge=1.0, le=32.0)

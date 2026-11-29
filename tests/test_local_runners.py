@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import date
 from pathlib import Path
 
 import yaml
@@ -21,9 +22,12 @@ from vanilla.config import (
 )
 from vanilla.installer import build_install_plan
 from vanilla.local_runners import (
+    GitHubQuotaProbe,
     apply_recovery_hysteresis,
     cheap_model_for,
     compute_optimal_runner_plan,
+    decide_ci_routing,
+    probe_github_actions_quota,
     render_hourly_runner_schedule,
     render_runners_compose_yaml,
     run_hourly_resource_check,
@@ -409,6 +413,115 @@ def test_brief_cpu_gpu_spikes_are_ignored_until_sustained_30s(tmp_path: Path):
     assert d_trip.state == "standstill"
     assert m_trip["waiting_brake_sec"] == 0
     assert "sustained high utilization" in d_trip.reasons[0].lower()
+
+
+def test_cloud_first_local_fallback_adapts_to_upgrades_paid_minutes_and_reset_day(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("VANILLA_SKIP_GH", "1")
+    monkeypatch.setenv("VANILLA_SKIP_DOCKER", "1")
+    home = tmp_path / "rhome"
+    cfg = VanillaConfig(
+        project=ProjectConfig(name="priv-app", path=str(tmp_path), remote="https://github.com/org/priv-app.git"),
+        local_runners=LocalRunnersConfig(
+            enabled=True,
+            routing_mode="cloud_first_local_fallback",
+            billing_reset_day=15,
+            runner_count=2,
+        ),
+    )
+    save_config(cfg, home=home)
+
+    # 1. Free user under live GitHub cap (450/2000) -> stay on CLOUD, local runners OFF (0% PC load)
+    q_under = GitHubQuotaProbe(source="github_api", included_minutes=2000, total_minutes_used=450, total_paid_minutes_used=0, billing_reset_day=15)
+    d1 = decide_ci_routing(cfg, q_under, today=date(2026, 11, 20), home=home)
+    assert d1.target == "cloud"
+    assert d1.should_local_runners_be_active is False
+
+    # 2. Free cap exhausted (1980/2000) -> switch to LOCAL DOCKER FALLBACK ($0 bill)
+    q_full = GitHubQuotaProbe(source="github_api", included_minutes=2000, total_minutes_used=1980, total_paid_minutes_used=0, billing_reset_day=15)
+    d2 = decide_ci_routing(cfg, q_full, today=date(2026, 11, 25), home=home)
+    assert d2.target == "local_fallback"
+    assert d2.should_local_runners_be_active is True
+    assert d2.rerun_commands
+
+    # 3. User UPGRADES account (Free 2000 -> Pro 3000) -> live API detects 1980/3000 -> auto-returns to CLOUD!
+    q_upgraded = GitHubQuotaProbe(source="github_api", included_minutes=3000, total_minutes_used=1980, total_paid_minutes_used=0, billing_reset_day=15)
+    d3 = decide_ci_routing(cfg, q_upgraded, today=date(2026, 11, 26), home=home)
+    assert d3.target == "cloud"
+    assert d3.should_local_runners_be_active is False
+
+    # 4. User BUYS paid minutes (`allow_paid_github_overage=True`) -> stays on CLOUD even above included cap
+    cfg.local_runners.allow_paid_github_overage = True
+    d4 = decide_ci_routing(cfg, q_full, today=date(2026, 11, 27), home=home)
+    assert d4.target == "cloud"
+    assert d4.should_local_runners_be_active is False
+    cfg.local_runners.allow_paid_github_overage = False
+
+    # 5. Even when billing API is restricted/offline: real spending-limit failure latches local fallback,
+    #    and the monthly reset day (Dec 15) automatically clears the latch back to CLOUD!
+    q_blocked = GitHubQuotaProbe(
+        source="workflow_failure_fallback",
+        billing_block_detected=True,
+        failed_pr_run_ids=[98765],
+        billing_reset_day=15,
+    )
+    d5 = decide_ci_routing(cfg, q_blocked, today=date(2026, 11, 28), home=home)
+    assert d5.target == "local_fallback"
+    assert any("98765" in c for c in d5.rerun_commands)
+
+    q_offline = GitHubQuotaProbe(source="offline", billing_reset_day=15)
+    assert decide_ci_routing(cfg, q_offline, today=date(2026, 12, 10), home=home).target == "local_fallback"
+    # Dec 15 = new billing cycle! Automatically switches back to GitHub's fresh cloud gift
+    d_reset = decide_ci_routing(cfg, q_offline, today=date(2026, 12, 15), home=home)
+    assert d_reset.target == "cloud"
+    assert d_reset.should_local_runners_be_active is False
+
+    # 6. Public repo ALWAYS stays on cloud (unlimited free & home runners unsafe on public PRs)
+    q_pub = GitHubQuotaProbe(source="github_api", repo_is_public=True, billing_block_detected=True)
+    d_pub = decide_ci_routing(cfg, q_pub, today=date(2026, 11, 29), home=home)
+    assert d_pub.target == "cloud"
+    assert d_pub.should_local_runners_be_active is False
+
+    # 7. Live GitHub probe parses real API shape & auto-detects account creation day
+    def _mock_gh(args: list[str]) -> tuple[int, str]:
+        if args[:2] == ["api", "repos/org/priv-app"]:
+            return 0, "true"
+        if args[:2] == ["api", "user"]:
+            return 0, "2023-06-19T10:00:00Z"
+        if "settings/billing/actions" in " ".join(args):
+            return 0, json.dumps({"included_minutes": 3000, "total_minutes_used": 620, "total_paid_minutes_used": 0})
+        return 0, json.dumps({"workflow_runs": []})
+
+    cfg.local_runners.billing_reset_day = None
+    live_probe = probe_github_actions_quota(cfg, gh_fn=_mock_gh)
+    assert live_probe.source == "github_api"
+    assert live_probe.included_minutes == 3000.0
+    assert live_probe.total_minutes_used == 620.0
+    assert live_probe.billing_reset_day == 19
+
+    # 8. Dual-mode CI template + CLI `vanilla runners route --json` + MCP `runners_ci_routing`
+    dual_ci = render_github_ci_workflow(
+        ["python"], "main", self_hosted_labels=["self-hosted", "vanilla-local"], cloud_first_local_fallback=True
+    )
+    assert "workflow_dispatch:" in dual_ci
+    assert "ubuntu-latest" in dual_ci
+    assert "self-hosted" in dual_ci
+
+    monkeypatch.setenv("VANILLA_HOME", str(home))
+    runner = CliRunner()
+    r_route = runner.invoke(app, ["runners", "route", "--json", "--reset-day", "19"])
+    assert r_route.exit_code == 0, r_route.output
+    rdata = json.loads(r_route.output)
+    assert rdata["decision"]["target"] in ("cloud", "local_fallback")
+
+    mcp = build_mcp_server(cfg=cfg, home=home)
+
+    async def _run():
+        tools = {t.name for t in await mcp.list_tools()}
+        assert "runners_ci_routing" in tools
+        _, out = await mcp.call_tool("runners_ci_routing", {})
+        assert "routing" in json.loads(out["result"])
+
+    asyncio.run(_run())
 
 
 def test_runners_cli_and_mcp_tools(tmp_path: Path, monkeypatch):

@@ -23,8 +23,9 @@ import subprocess
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 
@@ -861,7 +862,19 @@ def run_hourly_resource_check(
         home=resolved_home,
         ai_caller=ai_caller,
     )
-    sync_res = sync_runners_with_throttle(cfg, decision, dry_run=dry_run, runner_fn=runner_fn)
+    # Vendor-proof CI routing: if on GitHub's free monthly cloud gift, keep local runners stopped (0% PC load!)
+    quota = probe_github_actions_quota(cfg)
+    ci_routing = decide_ci_routing(cfg, quota, home=resolved_home)
+    effective_sync_decision = decision
+    if cfg.local_runners.routing_mode == "cloud_first_local_fallback" and not ci_routing.should_local_runners_be_active:
+        effective_sync_decision = ThrottleDecision(
+            state="standstill",
+            recommended_workers=decision.recommended_workers,
+            allow_gpu_librarian=decision.allow_gpu_librarian,
+            low_priority=decision.low_priority,
+            reasons=[ci_routing.reason],
+        )
+    sync_res = sync_runners_with_throttle(cfg, effective_sync_decision, dry_run=dry_run, runner_fn=runner_fn)
 
     reports_dir = resolved_home / "reports"
     reports_dir.mkdir(parents=True, exist_ok=True)
@@ -910,6 +923,7 @@ def run_hourly_resource_check(
         "cooldown_skipped": agentic_meta["cooldown_skipped"],
         "agentic_action": agentic_meta["agentic_action"],
         "user_alert": agentic_meta["user_alert"],
+        "ci_routing": ci_routing.__dict__,
         "recovery": recovery_meta,
         "actions": sync_res["actions"],
         "diagnostics_count": len(issues),
@@ -1021,3 +1035,336 @@ def local_runners_config_from_plan(
 
 def sizing_plan_to_dict(plan: RunnerSizingPlan) -> dict[str, Any]:
     return asdict(plan)
+
+
+# ------------------------------------------------------------------ Cloud-First + Local-Fallback CI Routing
+# Vendor-proof: NEVER locks the user into any hardcoded GitHub allowance (2,000 min can change anytime).
+# 1. Probes live GitHub Actions billing API (`included_minutes`, `total_minutes_used`, `total_paid_minutes_used`)
+#    so plan upgrades (Free -> Pro -> Team) or Microsoft/GitHub policy changes are picked up automatically.
+# 2. Watches real PR/workflow failure signals (spending-limit / billing block errors) as a zero-API fallback.
+# 3. Automatically returns to GitHub's fresh monthly free allowance on the account's billing reset day and
+#    stops local Docker runners (`docker stop`) so your gaming PC stays at 0% CI overhead.
+
+BILLING_BLOCK_PATTERNS: tuple[str, ...] = (
+    "spending limit needs to be increased",
+    "recent account payments have failed",
+    "no remaining included minutes",
+    "actions billing",
+    "minutes quota exceeded",
+)
+
+
+@dataclass
+class GitHubQuotaProbe:
+    source: str  # "github_api" | "workflow_failure_fallback" | "offline"
+    repo_is_public: bool = False
+    included_minutes: float | None = None
+    total_minutes_used: float | None = None
+    total_paid_minutes_used: float | None = None
+    billing_reset_day: int | None = None
+    billing_block_detected: bool = False
+    failed_pr_run_ids: list[int] = field(default_factory=list)
+    note: str = ""
+
+
+@dataclass
+class CiRoutingDecision:
+    target: Literal["cloud", "local_fallback"]
+    should_local_runners_be_active: bool
+    reason: str
+    live_included_minutes: float | None = None
+    live_used_minutes: float | None = None
+    billing_reset_day: int | None = None
+    rerun_commands: list[str] = field(default_factory=list)
+
+
+def _extract_repo_owner_name(remote: str) -> tuple[str, str]:
+    m = re.search(r"github\.com[:/]([^/]+)/([^/.]+)", remote or "")
+    if not m:
+        return "", ""
+    return m.group(1), m.group(2)
+
+
+def _ci_routing_state_file(home: Path) -> Path:
+    d = home / "logs"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "ci-routing-state.json"
+
+
+def probe_github_actions_quota(
+    cfg: VanillaConfig,
+    *,
+    gh_fn: Callable[[list[str]], tuple[int, str]] | None = None,
+) -> GitHubQuotaProbe:
+    """Query live GitHub Actions included/used/paid minutes, account creation day, repo visibility,
+    and any billing-blocked workflow failures — zero hardcoded vendor allowance lock-in.
+    """
+    if gh_fn is None and (os.environ.get("VANILLA_SKIP_GH") == "1" or not shutil.which("gh")):
+        return GitHubQuotaProbe(
+            source="offline",
+            billing_reset_day=cfg.local_runners.billing_reset_day,
+            note="Offline / `gh` CLI unavailable — using configured reset day & failure fallback.",
+        )
+
+    def _gh(args: list[str]) -> tuple[int, str]:
+        if gh_fn is not None:
+            return gh_fn(args)
+        try:
+            proc = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=12)
+            return proc.returncode, (proc.stdout or proc.stderr or "").strip()
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return 1, str(exc)
+
+    owner, repo_name = _extract_repo_owner_name(cfg.project.remote if cfg.project else "")
+    is_public = False
+    reset_day = cfg.local_runners.billing_reset_day
+    included: float | None = None
+    used: float | None = None
+    paid: float | None = None
+    source = "workflow_failure_fallback"
+
+    # 1. Check repo visibility (public repos ALWAYS get unlimited free cloud runners and must NOT use home runners)
+    if owner and repo_name:
+        rc_v, out_v = _gh(["api", f"repos/{owner}/{repo_name}", "--jq", ".private"])
+        if rc_v == 0 and out_v.strip().lower() == "false":
+            is_public = True
+
+    # 2. Auto-detect personal account creation day if billing_reset_day isn't configured yet
+    if reset_day is None:
+        rc_u, out_u = _gh(["api", "user", "--jq", ".created_at"])
+        if rc_u == 0 and out_u.strip():
+            try:
+                dt = datetime.fromisoformat(out_u.strip().replace("Z", "+00:00"))
+                reset_day = dt.day
+            except ValueError:
+                pass
+
+    # 3. Live billing API probe (discovers Free/Pro/Team/Enterprise upgrades & GitHub policy changes automatically!)
+    if owner:
+        for endpoint in (
+            f"users/{owner}/settings/billing/actions",
+            f"orgs/{owner}/settings/billing/actions",
+        ):
+            rc_b, out_b = _gh(["api", endpoint])
+            if rc_b == 0 and out_b.strip():
+                try:
+                    data = json.loads(out_b)
+                    if "included_minutes" in data or "total_minutes_used" in data:
+                        included = float(data.get("included_minutes", 0.0))
+                        used = float(data.get("total_minutes_used", 0.0))
+                        paid = float(data.get("total_paid_minutes_used", 0.0))
+                        source = "github_api"
+                        break
+                except (ValueError, TypeError):
+                    pass
+
+    # 4. Reality check: scan recent failed workflow runs for billing / spending-limit block messages
+    billing_blocked = False
+    failed_ids: list[int] = []
+    if owner and repo_name and not is_public:
+        rc_r, out_r = _gh(
+            [
+                "api",
+                f"repos/{owner}/{repo_name}/actions/runs?status=failure&per_page=5",
+            ]
+        )
+        if rc_r == 0 and out_r.strip():
+            try:
+                runs = (json.loads(out_r) or {}).get("workflow_runs") or []
+                for run in runs[:5]:
+                    rid = run.get("id")
+                    # Check run annotations / summary text if present
+                    blob = json.dumps(run).lower()
+                    if any(pat in blob for pat in BILLING_BLOCK_PATTERNS):
+                        billing_blocked = True
+                        if isinstance(rid, int):
+                            failed_ids.append(rid)
+            except ValueError:
+                pass
+
+    return GitHubQuotaProbe(
+        source=source,
+        repo_is_public=is_public,
+        included_minutes=included,
+        total_minutes_used=used,
+        total_paid_minutes_used=paid,
+        billing_reset_day=reset_day,
+        billing_block_detected=billing_blocked,
+        failed_pr_run_ids=failed_ids,
+        note=(
+            f"Live GitHub API: {used:.0f}/{included:.0f} included min used (paid={paid:.0f})."
+            if (included is not None and used is not None and paid is not None)
+            else "Using live workflow-failure & reset-day detection (billing API unavailable or restricted)."
+        ),
+    )
+
+
+def _billing_cycle_key(today: date, reset_day: int | None) -> str:
+    """Return a unique cycle string (YYYY-MM) that flips on `reset_day` each month."""
+    rday = max(1, min(28, reset_day or 1))
+    if today.day >= rday:
+        return f"{today.year:04d}-{today.month:02d}"
+    # Still inside previous month's billing cycle
+    prev_m = today.month - 1 or 12
+    prev_y = today.year - 1 if today.month == 1 else today.year
+    return f"{prev_y:04d}-{prev_m:02d}"
+
+
+def decide_ci_routing(
+    cfg: VanillaConfig,
+    quota: GitHubQuotaProbe,
+    *,
+    today: date | None = None,
+    home: Path | None = None,
+) -> CiRoutingDecision:
+    """Decide whether CI should run on GitHub's cloud (`ubuntu-latest`) or fall back to local Docker runners.
+
+    Adapts automatically when:
+      - User upgrades GitHub plan (live `included_minutes` increases -> returns to cloud automatically!)
+      - User buys paid minutes (`allow_paid_github_overage=True` or cloud succeeds -> stays on cloud!)
+      - GitHub changes its policy/free cap (live API + real failure detection -> zero hardcoded lock-in!)
+      - Monthly billing cycle resets on `billing_reset_day` -> clears fallback latch, returns to cloud & stops local runners!
+    """
+    resolved_home = home or vanilla_home()
+    cur_date = today or datetime.now(UTC).date()
+    mode = cfg.local_runners.routing_mode
+    reset_day = quota.billing_reset_day or cfg.local_runners.billing_reset_day
+    cycle = _billing_cycle_key(cur_date, reset_day)
+
+    sfile = _ci_routing_state_file(resolved_home)
+    prev: dict[str, Any] = {}
+    if sfile.exists():
+        try:
+            prev = json.loads(sfile.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            prev = {}
+
+    # On a fresh billing cycle (reset day reached!), automatically clear any prior month's fallback latch
+    latched_fallback = prev.get("cycle") == cycle and bool(prev.get("local_fallback_latched"))
+
+    # Safety rule: public repos ALWAYS get unlimited free GitHub cloud runners and must NEVER run home runners
+    if quota.repo_is_public:
+        sfile.write_text(json.dumps({"cycle": cycle, "local_fallback_latched": False}, indent=2) + "\n", encoding="utf-8")
+        return CiRoutingDecision(
+            target="cloud",
+            should_local_runners_be_active=False,
+            reason="Public repository: GitHub-hosted cloud runners are unlimited & free (and home self-hosted runners are unsafe on public PRs).",
+            live_included_minutes=quota.included_minutes,
+            live_used_minutes=quota.total_minutes_used,
+            billing_reset_day=reset_day,
+        )
+
+    if mode == "cloud_only":
+        return CiRoutingDecision(
+            target="cloud",
+            should_local_runners_be_active=False,
+            reason="Routing mode is `cloud_only` — keeping local Docker runners off.",
+            live_included_minutes=quota.included_minutes,
+            live_used_minutes=quota.total_minutes_used,
+            billing_reset_day=reset_day,
+        )
+
+    if mode == "local_always":
+        return CiRoutingDecision(
+            target="local_fallback",
+            should_local_runners_be_active=True,
+            reason="Routing mode is `local_always` — using local Docker runners (guarded by auto-throttle).",
+            live_included_minutes=quota.included_minutes,
+            live_used_minutes=quota.total_minutes_used,
+            billing_reset_day=reset_day,
+        )
+
+    # Default mode: `cloud_first_local_fallback`
+    rerun_cmds = [
+        "gh workflow run ci.yml -f runner=self-hosted"
+        + (f"  # rerun blocked run #{rid}" if rid else "")
+        for rid in (quota.failed_pr_run_ids[:3] or [0])
+    ]
+
+    # Case A: Real billing/spending-limit block detected on a workflow run -> ALWAYS fall back locally
+    if quota.billing_block_detected:
+        sfile.write_text(json.dumps({"cycle": cycle, "local_fallback_latched": True}, indent=2) + "\n", encoding="utf-8")
+        return CiRoutingDecision(
+            target="local_fallback",
+            should_local_runners_be_active=True,
+            reason=(
+                "GitHub blocked a cloud workflow (spending limit / included minutes exhausted) — "
+                "activating local Docker runners to rerun failed PRs at $0 until next reset day or plan upgrade."
+            ),
+            live_included_minutes=quota.included_minutes,
+            live_used_minutes=quota.total_minutes_used,
+            billing_reset_day=reset_day,
+            rerun_commands=rerun_cmds,
+        )
+
+    # Case B: Live GitHub API returned actual included & used minutes (zero lock-in to 2,000!)
+    if quota.included_minutes is not None and quota.total_minutes_used is not None:
+        # User upgraded plan or new cycle gave fresh headroom -> auto-return to cloud & stop local runners!
+        threshold = quota.included_minutes * cfg.local_runners.fallback_threshold_pct
+        if quota.included_minutes > 0 and quota.total_minutes_used < threshold:
+            sfile.write_text(json.dumps({"cycle": cycle, "local_fallback_latched": False}, indent=2) + "\n", encoding="utf-8")
+            rem = quota.included_minutes - quota.total_minutes_used
+            return CiRoutingDecision(
+                target="cloud",
+                should_local_runners_be_active=False,
+                reason=(
+                    f"Using GitHub's live free allowance ({quota.total_minutes_used:.0f}/{quota.included_minutes:.0f} min used, "
+                    f"{rem:.0f} min remaining) — keeping local Docker runners stopped so your PC has 0% CI load."
+                ),
+                live_included_minutes=quota.included_minutes,
+                live_used_minutes=quota.total_minutes_used,
+                billing_reset_day=reset_day,
+            )
+
+        # Included minutes reached/exceeded:
+        # If user explicitly allows paid overage (bought minutes) and cloud isn't blocked -> stay on cloud!
+        if cfg.local_runners.allow_paid_github_overage:
+            sfile.write_text(json.dumps({"cycle": cycle, "local_fallback_latched": False}, indent=2) + "\n", encoding="utf-8")
+            return CiRoutingDecision(
+                target="cloud",
+                should_local_runners_be_active=False,
+                reason=(
+                    f"Included allowance reached ({quota.total_minutes_used:.0f}/{quota.included_minutes:.0f} min), "
+                    "and `allow_paid_github_overage=True` — continuing on GitHub cloud runners."
+                ),
+                live_included_minutes=quota.included_minutes,
+                live_used_minutes=quota.total_minutes_used,
+                billing_reset_day=reset_day,
+            )
+
+        # Otherwise preserve $0 bill -> switch to local Docker fallback!
+        sfile.write_text(json.dumps({"cycle": cycle, "local_fallback_latched": True}, indent=2) + "\n", encoding="utf-8")
+        return CiRoutingDecision(
+            target="local_fallback",
+            should_local_runners_be_active=True,
+            reason=(
+                f"Live GitHub included allowance nearly/fully used ({quota.total_minutes_used:.0f}/{quota.included_minutes:.0f} min) — "
+                "activating local Docker runners to keep CI at $0 until reset day (or plan upgrade)."
+            ),
+            live_included_minutes=quota.included_minutes,
+            live_used_minutes=quota.total_minutes_used,
+            billing_reset_day=reset_day,
+            rerun_commands=rerun_cmds,
+        )
+
+    # Case C: Offline / billing API restricted -> honor current cycle latch (which auto-clears on reset day!)
+    if latched_fallback:
+        return CiRoutingDecision(
+            target="local_fallback",
+            should_local_runners_be_active=True,
+            reason=(
+                f"Local fallback active for billing cycle `{cycle}` (resets automatically on day {reset_day or 1} of next cycle)."
+            ),
+            billing_reset_day=reset_day,
+            rerun_commands=rerun_cmds,
+        )
+
+    return CiRoutingDecision(
+        target="cloud",
+        should_local_runners_be_active=False,
+        reason=(
+            "Defaulting to GitHub's free monthly cloud allowance (0% PC load); "
+            "will switch to local Docker runners automatically if the cap is hit or a PR fails with a billing block."
+        ),
+        billing_reset_day=reset_day,
+    )

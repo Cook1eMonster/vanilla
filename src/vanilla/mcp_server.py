@@ -36,7 +36,9 @@ from vanilla.discovery import discover_hardware
 from vanilla.factory_runner import save_project_blueprint
 from vanilla.local_runners import (
     compute_optimal_runner_plan,
+    decide_ci_routing,
     inspect_docker_status,
+    probe_github_actions_quota,
     run_hourly_resource_check,
     sizing_plan_to_dict,
     sync_runners_with_throttle,
@@ -690,6 +692,16 @@ def build_mcp_server(cfg: VanillaConfig | None = None, home: Path | None = None)
         )
         _track("runners_hourly_check", res["state"], len(res["actions"]), t0)
         return json.dumps(res, indent=2)
+
+    @mcp.tool(
+        description="Check live GitHub Actions quota (adapts automatically to Free/Pro/Team upgrades or GitHub policy changes) and decide whether CI should use GitHub's cloud allowance or fall back to local Docker runners."
+    )
+    def runners_ci_routing() -> str:
+        t0 = time.monotonic()
+        quota = probe_github_actions_quota(config)
+        routing = decide_ci_routing(config, quota, home=resolved_home)
+        _track("runners_ci_routing", routing.target, 1, t0)
+        return json.dumps({"quota": quota.__dict__, "routing": routing.__dict__}, indent=2)
 
     @mcp.tool(description="Analyze recent light metrics and propose concrete workflow improvements.")
     def workflow_observe(days: int = 14) -> str:

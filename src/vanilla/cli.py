@@ -53,8 +53,10 @@ from vanilla.installer import build_install_plan, execute_install_plan, merge_mc
 from vanilla.lanes import check_lane_alerts, lane_status, run_lane
 from vanilla.local_runners import (
     compute_optimal_runner_plan,
+    decide_ci_routing,
     inspect_docker_status,
     local_runners_config_from_plan,
+    probe_github_actions_quota,
     render_hourly_runner_schedule,
     run_hourly_resource_check,
     run_runner_feedback_loop,
@@ -707,6 +709,87 @@ def cmd_runners_schedule() -> None:
             expand=False,
         )
     )
+
+
+@runners_app.command("route")
+def cmd_runners_route(
+    apply: bool = typer.Option(False, "--apply", help="Apply routing decision (stop local runners while on cloud gift, or start on local fallback)."),
+    reset_day: int | None = typer.Option(None, "--reset-day", help="Save your GitHub monthly billing reset day (1-31)."),
+    allow_overage: bool | None = typer.Option(None, "--allow-overage/--no-overage", help="Allow paid GitHub overage minutes before falling back locally."),
+    mode: Literal["cloud_first_local_fallback", "local_always", "cloud_only"] | None = typer.Option(
+        None, "--mode", help="Set CI routing mode."
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Preview docker stop/start commands without executing."),
+    as_json: bool = typer.Option(False, "--json", help="Print raw JSON routing report."),
+) -> None:
+    """Check live GitHub Actions quota & decide Cloud Gift vs Local Docker Fallback (zero hardcoded cap lock-in)."""
+    cfg = load_config()
+    changed = False
+    if reset_day is not None:
+        cfg.local_runners.billing_reset_day = max(1, min(31, reset_day))
+        changed = True
+    if allow_overage is not None:
+        cfg.local_runners.allow_paid_github_overage = allow_overage
+        changed = True
+    if mode is not None:
+        cfg.local_runners.routing_mode = mode
+        changed = True
+    if changed:
+        save_config(cfg)
+
+    quota = probe_github_actions_quota(cfg)
+    routing = decide_ci_routing(cfg, quota)
+
+    sync_res: dict[str, object] | None = None
+    if apply:
+        if not routing.should_local_runners_be_active:
+            from vanilla.resource_monitor import ThrottleDecision
+
+            idle_stop = ThrottleDecision(
+                state="standstill",
+                recommended_workers=0,
+                allow_gpu_librarian=True,
+                low_priority=False,
+                reasons=["Using GitHub's free cloud allowance — stopping local Docker runners to keep PC at 0% CI load."],
+            )
+            sync_res = sync_runners_with_throttle(cfg, idle_stop, dry_run=dry_run)
+        else:
+            snap = sample_system_resources(cfg.resource_guard)
+            dec = evaluate_throttle(snap, cfg.resource_guard, base_workers=cfg.hardware.recommended_test_workers)
+            sync_res = sync_runners_with_throttle(cfg, dec, dry_run=dry_run)
+
+    payload = {
+        "routing_mode": cfg.local_runners.routing_mode,
+        "quota_probe": quota.__dict__,
+        "decision": routing.__dict__,
+        "sync": sync_res,
+    }
+    if as_json:
+        console.print_json(json.dumps(payload))
+        return
+
+    badge = "[bold green]CLOUD (GitHub Free Gift)[/bold green]" if routing.target == "cloud" else "[bold yellow]LOCAL DOCKER FALLBACK ($0)[/bold yellow]"
+    live_txt = (
+        f"{routing.live_used_minutes:.0f} / {routing.live_included_minutes:.0f} min used (live from GitHub API)"
+        if (routing.live_included_minutes is not None and routing.live_used_minutes is not None)
+        else "Live billing API unavailable — using workflow-failure & reset-day detection"
+    )
+    console.print(
+        Panel(
+            f"Active CI Target: {badge}\n"
+            f"Routing Mode: `{cfg.local_runners.routing_mode}` | Allow Paid Overage: `{cfg.local_runners.allow_paid_github_overage}`\n"
+            f"Live GitHub Allowance: {live_txt}\n"
+            f"Monthly Reset Day: {routing.billing_reset_day or 'auto-detect (or pass --reset-day)'}\n"
+            f"Local Docker Runners Needed Now: {'YES' if routing.should_local_runners_be_active else 'NO (PC stays 100% free)'}\n"
+            f"Reason: {routing.reason}",
+            title="[bold cyan]Vanilla CI Quota & Fallback Router[/bold cyan]",
+            expand=False,
+        )
+    )
+    if routing.rerun_commands:
+        console.print("[bold]Local fallback rerun command:[/bold]")
+        for rc in routing.rerun_commands:
+            console.print(f"  {rc}")
 
 
 @skills_app.command("list")
