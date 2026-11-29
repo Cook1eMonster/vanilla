@@ -47,6 +47,8 @@ class ClaudeBackend(AgentBackend):
                 cmd += ["--model", req.model]
             if req.effort:
                 cmd += ["--effort", req.effort]
+            if req.session_id:
+                cmd += ["--session-id", req.session_id]
             if req.prompt:
                 cmd.append(req.prompt)
             return cmd

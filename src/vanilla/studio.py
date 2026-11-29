@@ -22,6 +22,7 @@ from vanilla.agents.base import AgentRunRequest, RunMode
 from vanilla.agents.registry import get_backend
 from vanilla.config import AgentName, VanillaConfig, vanilla_home
 from vanilla.context_manager import latest_capsule
+from vanilla.local_writer import clear_studio_session, new_session_id, record_studio_session
 from vanilla.skills_manager import render_active_skills_block, route_skills_for_task
 from vanilla.tools.clock import clock_now
 
@@ -81,6 +82,7 @@ def create_openspec_handoff(
     tasks: list[str],
     non_goals: list[str] | None = None,
     write_to_repo: bool = False,
+    written_by: str = "agent",
     home: Path | None = None,
 ) -> dict[str, Any]:
     """Compile an agreed Studio idea into OpenSpec files and drop a ticket into Coordinator's inbox."""
@@ -96,8 +98,12 @@ def create_openspec_handoff(
 
     # Save OpenSpec artifacts under inbox staging (and optionally straight into repo's openspec/changes/)
     ts = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    ticket_id = f"{ts}-{clean_slug}"
     ibx = inbox_dir(resolved_home)
+    ticket_id = f"{ts}-{clean_slug}"
+    attempt = 2
+    while (ibx / f"{ticket_id}.json").exists():  # same name twice in one second: never overwrite a ticket
+        ticket_id = f"{ts}-{clean_slug}-{attempt}"
+        attempt += 1
     spec_dir = ibx / ticket_id
     spec_dir.mkdir(parents=True, exist_ok=True)
     prop_file = spec_dir / "proposal.md"
@@ -122,6 +128,7 @@ def create_openspec_handoff(
         "tasks": tasks,
         "non_goals": non_goals or [],
         "status": "pending",  # pending | queued | done | dismissed
+        "written_by": written_by,  # "agent", or "local:<model>" when the local writer drafted it
         "proposal_path": str(prop_file),
         "tasks_path": str(tasks_file),
         "repo_openspec_dir": repo_spec_dir,
@@ -167,6 +174,7 @@ def build_studio_prompt(
     *,
     topic: str = "",
     capsule_path: Path | None = None,
+    local_writer: bool = False,
 ) -> str:
     """Build the clean, token-economical launch prompt for Vanilla's Home Page Studio."""
     project_name = cfg.project.name if cfg.project else "your project"
@@ -182,6 +190,16 @@ def build_studio_prompt(
         else ""
     )
     topic_note = f"Initial topic from user: {topic}\n" if topic else ""
+    writer_note = (
+        "Hand-off notes on this computer are drafted by a local model, to save your allowance: when an idea is agreed, "
+        "do NOT write the summary and tasks yourself. Call `studio_draft_handoff(slug, title, focus)`; it reads this "
+        "conversation and returns a draft. Show the draft to the user, check it against what was agreed, and when the "
+        "user says yes call `studio_handoff_to_coordinator(slug, title, draft_id=...)`, passing `summary`, `tasks` or "
+        "`non_goals` only for a part that needs correcting. If the draft tool answers that it cannot, tell the user in "
+        "one line and write the note yourself.\n"
+        if local_writer
+        else ""
+    )
 
     return (
         f"{cfg.tools.core_instruction}\n"
@@ -196,6 +214,7 @@ def build_studio_prompt(
         "  4. Research open questions with `research_topic`, compile agreed specs into OpenSpec (`studio_handoff_to_coordinator`), "
         "and show the Kanban roadmap (`studio_kanban_board`). From there, one command (`vanilla go`) starts the build factory.\n"
         "NEVER clutter the Coordinator's context with brainstorming and NEVER edit build-queue files directly.\n"
+        f"{writer_note}"
         f"Context economy (precious weekly allowance): stay inside {lo_pct}%–{hi_pct}% context. "
         "When nearing 40%, call `context_save_capsule` (<=80 lines) and tell the user to run `vanilla home --resume` "
         "so they seamlessly continue in a fresh window.\n\n"
@@ -221,14 +240,25 @@ def start_studio(
         work_dir = Path.cwd()
 
     cap = latest_capsule("studio", home=home) if resume else None
+    # The local note writer reads this window's saved chat, which only Claude Code lets us find
+    # (by choosing the session's id). Off, or with another agent, the launch is unchanged.
+    local_writer = cfg.studio_writer.enabled and agent_name == AgentName.CLAUDE
+    session_id = new_session_id() if local_writer else ""
     req = AgentRunRequest(
-        prompt=build_studio_prompt(cfg, topic=topic, capsule_path=cap),
+        prompt=build_studio_prompt(cfg, topic=topic, capsule_path=cap, local_writer=local_writer),
         cwd=work_dir,
         mode=RunMode.INTERACTIVE,
         session_name="Vanilla-Studio",
+        session_id=session_id,
     )
     cmd = backend.build_command(req)
     if dry_run:
         return 0, cmd
+    if local_writer:
+        record_studio_session(
+            session_id=session_id, agent=agent_name.value, cwd=work_dir, capsule_path=cap, home=home
+        )
+    else:
+        clear_studio_session(home)
     res = backend.run(req)
     return res.returncode, cmd
