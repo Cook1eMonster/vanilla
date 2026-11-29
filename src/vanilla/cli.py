@@ -52,6 +52,7 @@ from vanilla.routines import (
     run_head_librarian,
     run_site_check,
     run_weekly_accountant,
+    run_weekly_ceo,
     run_weekly_research,
 )
 from vanilla.templates import apply_generated_files, render_queue_template
@@ -571,12 +572,24 @@ def cmd_routine_accountant(
     console.print(f"[green]Weekly accounting brief written:[/green] {out}")
 
 
+@routine_app.command("ceo")
+def cmd_routine_ceo(
+    skip_agent: bool = typer.Option(False, "--skip-agent", help="Deterministic strategy & Coordinator handover only."),
+    agent: AgentName | None = typer.Option(None, "--agent", help="Override agent (claude or gemini)."),
+) -> None:
+    """Run Step 4 of the weekly routine: CEO strategy review (hard-capped at <=2 retours) & Coordinator handover."""
+    cfg = load_config()
+    res = run_weekly_ceo(cfg, skip_agent=skip_agent, agent_override=agent)
+    console.print(f"[green]CEO Strategy:[/green] {res['strategy_path']}")
+    console.print(f"[green]Coordinator Handover:[/green] {res['handover_path']} (retours: {res['retours_used']}/{res['retour_cap']})")
+
+
 @routine_app.command("site-check")
 def cmd_routine_sc(
     skip_agent: bool = typer.Option(False, "--skip-agent", help="Deterministic site facts only."),
     agent: AgentName | None = typer.Option(None, "--agent", help="Override agent (claude or gemini)."),
 ) -> None:
-    """Run Step 4 of the weekly routine: strictly read-only Coordinator Site Check."""
+    """Run Step 5 of the weekly routine: strictly read-only Coordinator Site Check."""
     cfg = load_config()
     out = run_site_check(cfg, skip_agent=skip_agent, agent_override=agent)
     console.print(f"[green]Executive brief written:[/green] {out}")
@@ -588,7 +601,7 @@ def cmd_routine_weekly(
     skip_network: bool = typer.Option(False, "--skip-network"),
     agent: AgentName | None = typer.Option(None, "--agent"),
 ) -> None:
-    """Run the full 4-step weekly chain: Head Librarian -> Researcher -> Accountant -> Coordinator Site Check."""
+    """Run the full 5-step weekly chain: Librarian -> Researcher -> Accountant -> CEO -> Coordinator."""
     cfg = load_config()
     if cfg.weekly_routine.head_librarian_enabled:
         hl = run_head_librarian(cfg, skip_agent=skip_agent, agent_override=agent)
@@ -599,9 +612,15 @@ def cmd_routine_weekly(
     if cfg.weekly_routine.accountant_enabled:
         ac = run_weekly_accountant(cfg, skip_gh=skip_network)
         console.print(f"[green]Step 3 (Weekly Accountant):[/green] {ac}")
+    if cfg.weekly_routine.ceo_enabled:
+        ceo = run_weekly_ceo(cfg, skip_agent=skip_agent, agent_override=agent)
+        console.print(
+            f"[green]Step 4 (CEO Strategy -> Handover):[/green] {ceo['strategy_path']} "
+            f"(retours: {ceo['retours_used']}/{ceo['retour_cap']})"
+        )
     if cfg.weekly_routine.site_check_enabled:
         sc = run_site_check(cfg, skip_agent=skip_agent, agent_override=agent)
-        console.print(f"[green]Step 4 (Coordinator Site Check):[/green] {sc}")
+        console.print(f"[green]Step 5 (Coordinator Site Check):[/green] {sc}")
 
 
 @routine_app.command("schedule")

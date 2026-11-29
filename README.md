@@ -16,7 +16,8 @@ Vanilla wraps your terminal AI coding agents (`claude`, `gemini`, or both) with 
   > *"Be very concise, be brutally honest, if you don't know an answer just say so."*
 - **Dynamic Build Lanes** — add, remove, list, run, and watch parallel build lanes (`STOP-CHAIN`, `CHAIN-STOP:`, `HOLD`, retry & rate-limit backoff) across Linux, macOS, WSL, and Windows.
 - **Moderate FP & Pragmatic DDD Principles** — enforces domain-named modules, thin routes, one shared rule checker, and small pure functions for calculations/rules without heavy ceremony.
-- **4-Step Weekly Routine (plain Python cron — no extra orchestration overhead)** — (1) **Head Librarian** → (2) **Weekly Researcher** (CVEs/Dependabot, tech-stack updates, **AI model context-window check with 20%–40% lane sizing budgets**) → (3) **Weekly Accountant** (monthly budget, spend, Actions minutes, tokens & weekly allowances) → (4) **Read-Only Coordinator Site Check** (1-page Executive Brief + next week's assembly-lane plan).
+- **5-Step Weekly Routine (plain Python cron — acyclic & contained)** — (1) **Head Librarian** → (2) **Weekly Researcher** (CVEs/Dependabot, tech-stack updates, **AI model context-window check with 20%–40% lane sizing budgets**) → (3) **Weekly Accountant** (monthly budget, spend, Actions minutes, tokens & weekly allowances) → (4) **The CEO** (reviews all 3 reports + hardcoded self-audit gaps, hard-capped at **<=2 clarification retours**, drafts long-term structural strategy, hands over to Coordinator) → (5) **Read-Only Coordinator Site Check** (1-page Executive Brief & assembly-lane plan for your sign-off).
+- **Hardcoded Self-Audit & Anti-Hallucination Containment** — Librarian, Researcher, and Accountant each end their weekly brief with mandatory **`Conclusion: Identified Gaps & Improvement Proposals`** pairing an **immediate fix** with a **structural prevention**. Python-enforced loop caps (`MAX_CEO_RETOURS = 2`), read-only authority boundaries, fingerprint deduplication, and owner approval gates prevent runaway agent loops.
 - **Light Metrics, Workflow Observer & Improvement Requests** — collects lightweight metrics over time, surfaces evidence-backed improvement proposals, and tracks your own improvement requests.
 
 ---
@@ -94,10 +95,11 @@ vanilla account add-subscription "Claude Max" 100 --provider claude
 vanilla account log-expense 14.50 "Staging DB" --provider gcp --category cloud
 vanilla account log-allowance claude 60 --note "mid-week check"
 
-# Weekly 4-step routine & OS scheduling
+# Weekly 5-step routine & OS scheduling
 vanilla routine head-librarian [--skip-agent]
 vanilla routine research [--skip-network]
 vanilla routine accountant [--skip-gh]
+vanilla routine ceo [--skip-agent]
 vanilla routine site-check [--skip-agent]
 vanilla routine weekly [--skip-agent] [--skip-network]
 vanilla routine schedule

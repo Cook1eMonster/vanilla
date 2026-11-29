@@ -51,10 +51,11 @@ def test_cli_end_to_end_flow(tmp_path: Path, monkeypatch) -> None:
     assert runner.invoke(app, ["routine", "weekly", "--skip-agent", "--skip-network"]).exit_code == 0
     assert runner.invoke(app, ["routine", "schedule"]).exit_code == 0
 
-    # 6. Improvement request & list & observe
+    # 6. Improvement request & list & observe (weekly self-audits already populated earlier IDs)
     r_imp = runner.invoke(app, ["improve", "request", "Add cost budget alert", "-c", "workflow"])
-    assert r_imp.exit_code == 0 and "Logged improvement #1" in r_imp.output
-    assert runner.invoke(app, ["improve", "accept", "1"]).exit_code == 0
+    assert r_imp.exit_code == 0 and "Logged improvement #" in r_imp.output
+    imp_id = r_imp.output.split("Logged improvement #", 1)[1].split()[0].rstrip(":")
+    assert runner.invoke(app, ["improve", "accept", imp_id]).exit_code == 0
     r_imp_list = runner.invoke(app, ["improve", "list"])
     assert r_imp_list.exit_code == 0 and "Add cost budget" in r_imp_list.output and "accepted" in r_imp_list.output
     assert runner.invoke(app, ["observe"]).exit_code == 0

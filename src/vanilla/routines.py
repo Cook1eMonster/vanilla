@@ -18,6 +18,14 @@ from vanilla.accountant import build_accounting_summary, render_accounting_markd
 from vanilla.agents.base import AgentRunRequest, RunMode
 from vanilla.agents.registry import get_backend
 from vanilla.config import AgentName, VanillaConfig, vanilla_home
+from vanilla.governance import (
+    CONCLUSION_HEADING,
+    detect_accountant_gaps,
+    detect_librarian_gaps,
+    detect_researcher_gaps,
+    persist_and_render_gaps,
+    run_ceo_review,
+)
 from vanilla.lanes import lane_status
 from vanilla.metrics import metrics_db_path, summarize_metrics
 from vanilla.observer import observe_workflow
@@ -243,6 +251,13 @@ def run_head_librarian(
             encoding="utf-8",
         )
 
+    # Hardcoded final step: self-audit gaps + immediate fix + structural prevention
+    existing_brief = brief_file.read_text(encoding="utf-8")
+    if CONCLUSION_HEADING not in existing_brief:
+        lib_gaps = detect_librarian_gaps(health_md, repo_configured=bool(cfg.project))
+        conclusion = persist_and_render_gaps("librarian", lib_gaps, home=resolved_home)
+        brief_file.write_text(existing_brief.rstrip() + "\n" + conclusion, encoding="utf-8")
+
     dated_copy = reports_dir(resolved_home) / f"weekly-librarian-brief-{date_str}.md"
     shutil.copyfile(brief_file, dated_copy)
     return dated_copy
@@ -366,9 +381,11 @@ def run_weekly_research(
     ]
 
     # 1. Vulnerabilities (Dependabot-style)
+    vuln_findings: list[str] = []
     if r_cfg.research_check_vulnerabilities:
         lines.append("## 1. Software Vulnerabilities (Dependabot-style)")
-        lines.extend(scan_project_vulnerabilities(cfg))
+        vuln_findings = scan_project_vulnerabilities(cfg)
+        lines.extend(vuln_findings)
         if not skip_network:
             cve_topic = f"newly discovered CVE security vulnerabilities {' '.join(stack[:4]) or 'python typescript'}"
             cve_res = run_research(
@@ -489,8 +506,17 @@ def run_weekly_research(
                     lines.append("- No verifiable hits retrieved.")
         lines.append("")
 
+    # Hardcoded final step: self-audit gaps + immediate fix + structural prevention
+    res_gaps = detect_researcher_gaps(
+        skip_network=skip_network,
+        vuln_findings=vuln_findings,
+        stack=stack,
+        context_checked=r_cfg.research_check_context_windows,
+    )
+    conclusion = persist_and_render_gaps("researcher", res_gaps, home=resolved_home)
+
     out_file = rep_dir / "weekly-research.md"
-    out_file.write_text("\n".join(lines), encoding="utf-8")
+    out_file.write_text("\n".join(lines).rstrip() + "\n" + conclusion, encoding="utf-8")
     dated_copy = reports_dir(resolved_home) / f"weekly-research-brief-{date_str}.md"
     shutil.copyfile(out_file, dated_copy)
     return dated_copy
@@ -503,10 +529,11 @@ def run_weekly_accountant(
     month: str | None = None,
     home: Path | None = None,
 ) -> Path:
-    """Step 3 of the weekly routine (right after Researcher, before Coordinator Site Check).
+    """Step 3 of the weekly routine (right after Researcher, before CEO & Coordinator).
 
     Produces a deterministic monthly accounting brief covering subscriptions, weekly
-    allowances, GitHub Actions minutes, AI token usage, budget vs spend, and month-end estimate.
+    allowances, GitHub Actions minutes, AI token usage, budget vs spend, month-end estimate,
+    and the hardcoded self-audit conclusion.
     """
     resolved_home = home or vanilla_home()
     date_str = datetime.now(UTC).strftime("%Y-%m-%d")
@@ -516,11 +543,38 @@ def run_weekly_accountant(
     summary = build_accounting_summary(cfg, month=month, skip_gh=skip_gh, home=resolved_home)
     md = render_accounting_markdown(summary)
 
+    # Hardcoded final step: self-audit gaps + immediate fix + structural prevention
+    acct_gaps = detect_accountant_gaps(summary)
+    conclusion = persist_and_render_gaps("accountant", acct_gaps, home=resolved_home)
+
     out_file = rep_dir / "weekly-accounting.md"
-    out_file.write_text(md, encoding="utf-8")
+    out_file.write_text(md.rstrip() + "\n" + conclusion, encoding="utf-8")
     dated_copy = reports_dir(resolved_home) / f"weekly-accounting-brief-{date_str}.md"
     shutil.copyfile(out_file, dated_copy)
     return dated_copy
+
+
+def run_weekly_ceo(
+    cfg: VanillaConfig,
+    *,
+    skip_agent: bool = False,
+    agent_override: AgentName | None = None,
+    home: Path | None = None,
+) -> dict[str, Any]:
+    """Step 4 of the weekly routine: CEO reviews all 3 specialist briefs (<=2 retours max),
+    drafts long-term root-cause strategy, and writes the Coordinator handover.
+    """
+    resolved_home = home or vanilla_home()
+    date_str = datetime.now(UTC).strftime("%Y-%m-%d")
+    rep_dir = reports_dir(resolved_home) / date_str
+    return run_ceo_review(
+        cfg,
+        rep_dir,
+        skip_agent=skip_agent,
+        agent_override=agent_override,
+        max_retours=cfg.weekly_routine.ceo_max_retours,
+        home=resolved_home,
+    )
 
 
 def run_site_check(
@@ -554,14 +608,20 @@ def run_site_check(
             if (rep_dir / "weekly-accounting.md").exists()
             else ""
         )
+        ceo_note = (
+            f" Also read `{rep_dir / 'coordinator-handover.md'}` (the CEO's long-term strategy and priority goals for you to carve into assembly-lane queue items)."
+            if (rep_dir / "coordinator-handover.md").exists()
+            else ""
+        )
         prompt = (
             f"{cfg.tools.core_instruction}\n"
-            f"You are the read-only Director of Operations. Read `{facts_file}`.{research_note}{acct_note}\n"
-            "Check next week's plans against moderate FP & pragmatic DDD principles and carve lane jobs "
-            f"to stay within {int(cfg.metrics.context_target_low*100)}%-{int(cfg.metrics.context_target_high*100)}% of each model's context window.\n"
+            f"You are the read-only Director of Operations. Read `{facts_file}`.{research_note}{acct_note}{ceo_note}\n"
+            "Translate the CEO's handover into concrete assembly-lane queue items sized to "
+            f"{int(cfg.metrics.context_target_low*100)}%-{int(cfg.metrics.context_target_high*100)}% of each model's context window, "
+            "checking moderate FP & pragmatic DDD compliance.\n"
             "Write a 1-page Executive Brief to `executive-brief.md` with three sections ONLY:\n"
             "  1. Job-Site Vitals (including security alerts, budget/spend status & verified model context windows)\n"
-            "  2. Proposed Next-Week Plan\n"
+            "  2. Proposed Next-Week Plan (incorporating CEO structural goals)\n"
             "  3. Executive Decisions (3 to 5 yes/no or A/B choices with your recommendation)\n"
             "Do not edit any project files or run destructive commands."
         )

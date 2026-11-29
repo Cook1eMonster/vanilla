@@ -240,6 +240,8 @@ class WeeklyRoutineConfig(BaseModel):
     research_check_context_windows: bool = True
     research_extra_topics: list[str] = Field(default_factory=list)
     accountant_enabled: bool = True
+    ceo_enabled: bool = True
+    ceo_max_retours: int = Field(default=2, ge=0, le=2)
     site_check_enabled: bool = True
     site_check_agent: AgentName | None = None
     gate_tolerance: float = 0.01

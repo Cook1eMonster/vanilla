@@ -21,6 +21,7 @@ src/vanilla/
 ├── mcp_server.py         FastMCP server (stdio & streamable-http) exposing Clock, Calculator, Librarian, Researcher, Metrics & Improvements
 ├── researcher.py         Plain-Python strategy-first Researcher (Google default + PubMed/arXiv/GitHub/StackOverflow/YouTube, bounded 1-3 rounds)
 ├── accountant.py         Monthly budget, subscriptions, GitHub Actions minutes, token costs, weekly allowances & end-of-month projection
+├── governance.py         Hardcoded self-audit gap detectors, read-only CEO review (hard-capped at <=2 retours), Coordinator handover & containment caps
 ├── onboarding/
 │   ├── state.py          OnboardingState TypedDict & strict prerequisite invariant guards
 │   ├── explainer.py      Plain-language step guides & optional Claude/Gemini Q&A
@@ -52,3 +53,8 @@ src/vanilla/
 2. **Measured, never estimated.** Time comes from the host clock; arithmetic comes from the AST calculator; session token usage deduplicates streaming request IDs so numbers are never inflated.
 3. **Read-only means enforced.** Weekly Site Checks run deterministic read-only collectors first and constrain the agent's write permissions to a single brief file.
 4. **Zero-GPU default, GPU optional.** Any developer can run `uv sync && uv run vanilla onboard` without installing PyTorch/CUDA, while users with a dedicated GPU server can point `librarian_mode: external` to `librarian-mcp`.
+5. **Containment against runaway or hallucinated agent loops.**
+   - **Code-enforced caps**: `MAX_CEO_RETOURS = 2`, `MAX_GAPS_PER_REPORT = 5`, `MAX_CEO_INITIATIVES = 5`, `max_rounds <= 3` in Researcher.
+   - **Acyclic DAG**: `Librarian -> Researcher -> Accountant -> CEO (<=2 bounded retours) -> Coordinator -> Human`. No open agent-to-agent chatrooms.
+   - **Evidence-first & dual-fix rule**: Deterministic collectors gather facts before any model speaks; every self-audit gap requires evidence, an immediate fix, and a structural prevention.
+   - **Immutable harness & human circuit breaker**: Weekly agents cannot edit `src/vanilla/`, cannot push/merge code, and cannot modify build queues without explicit owner approval.
