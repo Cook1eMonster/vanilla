@@ -1,0 +1,67 @@
+# Vanilla for Normal Humans (No Coding Background Needed)
+
+You do **not** need to be a software engineer to build and maintain real software. Vanilla was designed by a doctor so that **even a 9-year-old** — or anyone who has never used a terminal or GitHub — can build apps with **Claude Code**, **Gemini CLI**, and **Antigravity**, and keep them healthy once real people start using them.
+
+---
+
+## 1. The 5 Words That Sound Scary (But Aren't)
+
+- **Terminal**: Just a text-message box where you type short instructions to your computer instead of clicking menus.
+- **Git**: An unlimited "Undo / Time Machine" for your project folder. Every **commit** is like a video-game save point.
+- **GitHub**: Cloud storage with history for your project. A **Pull Request (PR)** is your AI showing you its changes and proving all automatic tests passed before anything joins your main app.
+- **CI/CD**: A robot safety inspector on GitHub that automatically tests every Pull Request so bugs can't quietly sneak in.
+- **MCP**: A standard plug-in cable that gives Claude, Gemini, and Antigravity exact tools (Vanilla's Clock, Calculator, Librarian, Researcher, Accountant, and Production Ops).
+
+Stuck on any other word? Just run:
+
+```bash
+vanilla explain                  # see every term in plain English
+vanilla explain "pull request"   # explain one term
+```
+
+Or during `vanilla onboard`, type **`? what is sentry`** at any prompt.
+
+---
+
+## 2. How to Start from Zero (3 Steps)
+
+1. **Install Vanilla & run onboarding:**
+   ```bash
+   git clone https://github.com/Cook1eMonster/vanilla.git
+   cd vanilla
+   uv sync
+   uv run vanilla onboard
+   ```
+   Onboarding walks through **12 unskippable steps**: it inspects your computer's hardware, installs the reliable versions of any missing tools (Git, GitHub CLI, Node, OpenSpec, Claude/Gemini CLIs), helps you sign into GitHub, sets your monthly budget, and explains every concept in plain English as you go.
+
+2. **Work with your AI factory:**
+   - Talk to your **Coordinator** (`vanilla coordinator start`) in plain language — describe what you want built, and it breaks the work into small, safe pieces (20%–40% context window each).
+   - Switch between **Claude** and **Gemini** anytime with one command (`vanilla switch gemini` / `vanilla switch claude`) if one runs low on allowance — or let auto-failover switch for you.
+   - Use **Antigravity** alongside Claude & Gemini: Vanilla generates `~/.vanilla/generated/ANTIGRAVITY.md` and `antigravity-mcp.json`.
+
+3. **Keep your computer & app healthy without becoming a DevOps engineer:**
+   - **One-command hardware & software upkeep:**
+     ```bash
+     vanilla maintain            # check disk, RAM, GPU, Docker, CLIs, Librarian shelves
+     vanilla maintain --apply    # safely refresh indexes and reference shelves
+     ```
+   - **Growing into a real, mature app (Sentry, Resend, Dependabot, Domain & HTTPS):**
+     ```bash
+     vanilla ops status                  # see what's ready vs missing in plain English
+     vanilla ops setup dependabot --apply # turn on automatic weekly security updates
+     vanilla ops setup ci --apply         # turn on automatic PR safety tests
+     vanilla ops setup sentry             # crash alerts (agent wires code; you paste 1 key)
+     vanilla ops setup resend             # app emails (agent wires code & DNS checklist)
+     vanilla ops setup domain             # buy your own domain at cost; agent handles DNS/HTTPS
+     ```
+   - **Weekly 5-step autopilot** (`vanilla routine weekly`):
+     Head Librarian → Researcher (CVEs, stack updates, AI context limits) → Accountant (monthly budget & Actions minutes) → CEO (long-term root-cause fixes, hard-capped at 2 clarifications) → Coordinator (1-page Executive Brief with simple Yes/No decisions for you).
+
+---
+
+## 3. What Stays Safely in YOUR Hands
+
+Vanilla's agents handle the technical setup, tests, docs, and maintenance — but **you** always stay in control of:
+- Buying your domain name & holding your own billing accounts (so you legally own everything)
+- Approving releases, destructive deletes, and budget changes
+- Pausing any build lane immediately (just drop a file named `STOP-CHAIN` in its folder)

@@ -22,6 +22,7 @@ src/vanilla/
 ├── researcher.py         Plain-Python strategy-first Researcher (Google default + PubMed/arXiv/GitHub/StackOverflow/YouTube, bounded 1-3 rounds)
 ├── accountant.py         Monthly budget, subscriptions, GitHub Actions minutes, token costs, weekly allowances & end-of-month projection
 ├── governance.py         Hardcoded self-audit gap detectors, read-only CEO review (hard-capped at <=2 retours), Coordinator handover & containment caps
+├── ops.py                Mature-project autopilot (Dependabot, CI, Sentry, Resend, Domain/HTTPS guides) and hardware/software `vanilla maintain` checks
 ├── onboarding/
 │   ├── state.py          OnboardingState TypedDict & strict prerequisite invariant guards (12 ordered steps)
 │   ├── explainer.py      Plain-language step guides, concept glossary & optional Claude/Gemini Q&A

@@ -8,17 +8,77 @@ from vanilla.agents.registry import ask_llm
 from vanilla.config import DEFAULT_CORE_INSTRUCTION, AgentName
 
 CONCEPT_GLOSSARY: dict[str, str] = {
+    "terminal": (
+        "The terminal is simply a text-message box where you type short instructions to your computer "
+        "(like 'open this folder' or 'run vanilla onboard') instead of clicking buttons with a mouse."
+    ),
+    "git": (
+        "Git is an infinite 'Undo / Time Machine' for your project folder. Every time you save a milestone "
+        "(a commit), Git remembers the exact state of every file so you can never permanently lose work."
+    ),
     "github": (
-        "GitHub is an online home for your code (like cloud storage with full history and safety gates). "
-        "Every change can be reviewed in a Pull Request before joining your main project."
+        "GitHub is the cloud backup and collaboration home for your Git project (like Google Drive built "
+        "for code). Every change can be checked in a Pull Request before joining your main app."
+    ),
+    "commit": (
+        "A commit is a single saved snapshot of your project with a short note explaining what changed — "
+        "like a save point in a video game."
+    ),
+    "branch": (
+        "A branch is a safe parallel copy of your project where an AI agent can try out a new feature "
+        "without breaking the working version."
+    ),
+    "pull request": (
+        "A Pull Request (PR) is a polite proposal saying: 'Here is what I changed on my branch, and all "
+        "automatic tests passed — ready to join the main project?'"
+    ),
+    "pr": (
+        "Short for Pull Request: a safe review checkpoint showing every line an AI changed before it "
+        "merges into your main app."
+    ),
+    "merge": (
+        "Merging means accepting a reviewed Pull Request and combining its changes into your main project."
     ),
     "ci/cd": (
-        "CI/CD (Continuous Integration / Continuous Delivery) is an automatic safety inspector that runs "
-        "your tests and linters on every Pull Request so broken code cannot quietly slip in."
+        "CI/CD (Continuous Integration / Continuous Delivery) is an automatic robot safety inspector that "
+        "tests every Pull Request before it merges so broken code cannot quietly slip in."
     ),
     "ci": (
         "CI (Continuous Integration) automatically runs tests and checks every time code is pushed or "
         "a Pull Request is opened."
+    ),
+    "sentry": (
+        "Sentry is a crash radar for live apps. If something breaks for a real user, Sentry alerts you "
+        "immediately with the exact line of code that failed."
+    ),
+    "resend": (
+        "Resend is a reliable postal service for your app — it sends login links, alerts, and notifications "
+        "to real email addresses without landing in spam."
+    ),
+    "dependabot": (
+        "Dependabot is an automatic security guard on GitHub that watches your project's libraries for "
+        "newly discovered bugs or security holes and opens update PRs automatically."
+    ),
+    "domain": (
+        "A domain name is your app's easy-to-remember web address (like `myapp.com`). You rent it for "
+        "about $10/year from a registrar like Cloudflare or Porkbun so you always own it."
+    ),
+    "dns": (
+        "DNS is the internet's phonebook — it translates your human-friendly domain name (`myapp.com`) "
+        "into the numeric address of the server running your app."
+    ),
+    "secrets": (
+        "Secrets (API keys, passwords, tokens) are private keys stored in environment variables or a "
+        "secret manager — NEVER written directly into code files committed to GitHub."
+    ),
+    "docker": (
+        "Docker packs an app and everything it needs into a clean shipping container so it runs the exact "
+        "same way on your laptop, your workstation, and the cloud."
+    ),
+    "antigravity": (
+        "Antigravity is Google's agentic AI workspace/IDE. Vanilla generates `ANTIGRAVITY.md` and "
+        "`antigravity-mcp.json` so Antigravity can use the exact same Clock, Calculator, Librarian, "
+        "Researcher, Accountant, and Ops tools as Claude Code and Gemini CLI."
     ),
     "context window": (
         "An AI model's short-term working memory, measured in tokens. Keeping each lane job between "
@@ -29,8 +89,8 @@ CONCEPT_GLOSSARY: dict[str, str] = {
         "session per task so context never gets cluttered."
     ),
     "mcp": (
-        "MCP (Model Context Protocol) is a standard plug-in cable that gives Claude Code and Gemini CLI "
-        "exact tools like Vanilla's Clock, Calculator, Librarian, Researcher, and Accountant."
+        "MCP (Model Context Protocol) is a standard plug-in cable that gives Claude Code, Gemini CLI, and "
+        "Antigravity exact tools like Vanilla's Clock, Calculator, Librarian, Researcher, Accountant, and Ops."
     ),
     "allowance": (
         "Subscription plans (Claude Pro/Max, Gemini AI plans) give a flat monthly price with rolling "
@@ -43,10 +103,6 @@ CONCEPT_GLOSSARY: dict[str, str] = {
     "ddd": (
         "Pragmatic DDD (Domain-Driven Design) means naming folders and modules after real concepts in "
         "your project rather than generic technical buckets, keeping one source of truth per rule."
-    ),
-    "dependabot": (
-        "Dependabot watches your project's libraries for newly discovered security vulnerabilities and "
-        "flags updates. Vanilla's Weekly Researcher combines Dependabot alerts with live CVE checks."
     ),
     "openspec": (
         "OpenSpec keeps plain-English specifications (`openspec/specs/`) and change proposals "
@@ -141,10 +197,13 @@ STEP_EXPLANATIONS: dict[str, str] = {
 
 
 def lookup_concept(question: str) -> str | None:
+    import re
+
     low = question.lower()
-    for term, explanation in CONCEPT_GLOSSARY.items():
-        if term in low:
-            return f"[{term}] {explanation}"
+    # Match longest whole-word terms first so "github" wins over "git" and "pull request" wins over "pr".
+    for term in sorted(CONCEPT_GLOSSARY, key=len, reverse=True):
+        if re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", low):
+            return f"[{term}] {CONCEPT_GLOSSARY[term]}"
     return None
 
 

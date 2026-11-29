@@ -244,7 +244,7 @@ def apply_generated_files(cfg: VanillaConfig, home: Path | None = None) -> list[
     hooks_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
 
-    # 1. Agent instruction files + MCP snippets (both Claude and Gemini)
+    # 1. Agent instruction files + MCP snippets (Claude Code, Gemini CLI, and Antigravity)
     for agent in AgentName:
         backend = get_backend(agent)
         inst_path = gen_dir / backend.instruction_filename()
@@ -260,6 +260,33 @@ def apply_generated_files(cfg: VanillaConfig, home: Path | None = None) -> list[
         stdio_path.write_text(json.dumps(mcp_stdio, indent=2) + "\n", encoding="utf-8")
         http_path.write_text(json.dumps(mcp_http, indent=2) + "\n", encoding="utf-8")
         written.extend([stdio_path, http_path])
+
+    # 1b. Antigravity-compatible rules & MCP snippet
+    ag_md = gen_dir / "ANTIGRAVITY.md"
+    ag_md.write_text(
+        render_agent_instructions(cfg, AgentName.GEMINI).replace(
+            "# Vanilla Harness Instructions (Gemini)",
+            "# Vanilla Harness Instructions (Antigravity)",
+        ),
+        encoding="utf-8",
+    )
+    ag_mcp = gen_dir / "antigravity-mcp.json"
+    ag_mcp.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "vanilla": {
+                        "command": "vanilla",
+                        "args": ["mcp", "serve", "--transport", "stdio"],
+                    }
+                }
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    written.extend([ag_md, ag_mcp])
 
     # 2. Cross-platform clock hooks
     sh_hook = hooks_dir / "local-clock.sh"

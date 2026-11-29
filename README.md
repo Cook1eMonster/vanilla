@@ -1,14 +1,19 @@
 # Vanilla
 
-**A personal AI factory harness for Claude Code and Gemini CLI — built around four pillars: the Librarian, the Researcher, the Accountant, and the Coordinator.**
+**A personal AI factory harness for Claude Code, Gemini CLI, and Antigravity — built so even non-programmers (from busy doctors to curious 9-year-olds) can build *and maintain* real production software.**
 
-Vanilla wraps your terminal AI coding agents (`claude`, `gemini`, or both) with a structured, observable engineering workflow:
+> New to terminals, GitHub, CI/CD, or DevOps? Start with the 3-minute plain-English **[Guide for Normal Humans](docs/GUIDE-FOR-HUMANS.md)** or run `vanilla explain`.
 
-- **Four Pillars**
-  - **The Librarian** — local zero-GPU SQLite FTS5 + symbol outline + git co-change search (plus optional external GPU `librarian-mcp` support) so models narrow big repos cleanly.
+Vanilla wraps your AI coding agents (`claude`, `gemini`, and Antigravity) around **four pillars + a bounded CEO**:
+
+- **Four Pillars + CEO**
+  - **The Librarian** — local zero-GPU SQLite FTS5 + symbol outline + git co-change search, plus isolated reference shelves (like the 212-page `modern-web-guidance` stored on `shelf="web-guidance"` so it never bloats context).
   - **The Researcher** — employed whenever you ask, when an agent is unsure, or when external evidence better aligns with your goals. Plans a search strategy first, searches Google by default + authoritative public portals (GitHub/Stack Overflow/YouTube for software, PubMed/arXiv for science & medicine, primary portals for law/finance/engineering), eyeballs results, retries if weak without going too far (bounded 1–3 rounds), and returns a concise cited brief.
   - **The Accountant** — tracks GitHub Actions minutes (hosted vs self-hosted), measured AI token usage, weekly subscription allowances (Claude & Gemini), fixed subscriptions, monthly budget, current month's spend, and projected month-end expenses.
+  - **The CEO** — reviews the weekly Librarian, Researcher, and Accountant reports + hardcoded self-audit gaps, hard-capped in Python at **<=2 clarification retours**, drafts long-term structural solutions (not band-aids), and hands goals over to the Coordinator.
   - **The Coordinator** — interactive session with a compact `<=100`-line clock-stamped state file, task sizing (20%–40% context window target), collision checks, and weekly read-only Executive Briefs.
+- **Mature-Project Ops & Hardware Upkeep Autopilot** — `vanilla ops status|setup` lets your agents wire up **Dependabot**, **CI/CD**, **Sentry** (crash radar), **Resend** (app email), and **Domain/DNS/HTTPS** while keeping billing and legal ownership safely in your hands; `vanilla maintain` checks disk, RAM, GPU, Docker leftovers, CLI health, and Librarian shelves in one command.
+- **Plain-English Glossary (`vanilla explain`)** — explains scary terms (`terminal`, `git`, `github`, `pull request`, `ci/cd`, `sentry`, `resend`, `dns`, `mcp`, `openspec`, etc.) in plain English anytime.
 - **Instant Claude ↔ Gemini Switching & Allowance Failover** — switch primary CLI or any lane anytime (`vanilla switch gemini` / `vanilla switch claude`), with optional automatic failover in build lanes when one provider runs out of allowance.
 - **12-Step Non-Skippable LangGraph Onboarding + Plain-Language Concept Guide** — explains unfamiliar concepts on demand (`? what is ci/cd`), discovers OS/environment and full hardware, installs hardware-matched reliable software (including OpenSpec), assists with GitHub account & starter CI/CD setup, estimates initial monthly costs & sets your budget, configures lanes & the 5-step weekly routine, and persists progress in SQLite so no step can ever be skipped.
 - **Clock & Calculator MCP Tools** — gives the model exact host time (`clock_now`, `clock_diff`) and a safe AST deterministic calculator (`calculate`) so it never guesses durations, counts, percentages, or token math.
@@ -65,6 +70,14 @@ Vanilla uses a compiled LangGraph `StateGraph` with SQLite checkpointing (`~/.va
 ## Core Commands
 
 ```bash
+# Plain-English help, hardware upkeep & mature-project ops autopilot
+vanilla explain [term]
+vanilla maintain [--apply]
+vanilla ops status
+vanilla ops setup dependabot --apply
+vanilla ops setup ci --apply
+vanilla ops setup sentry|resend|domain
+
 # Onboarding, hardware-matched setup, switching & health
 vanilla onboard [--reset] [--yes] [--project PATH]
 vanilla setup [--apply] [--agents claude,gemini] [--with-gpu-librarian] [--register-mcp]

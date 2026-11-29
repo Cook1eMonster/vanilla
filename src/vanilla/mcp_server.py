@@ -24,6 +24,7 @@ from vanilla.accountant import (
 from vanilla.config import VanillaConfig, load_config, vanilla_home
 from vanilla.metrics import metrics_db_path, record_tool_call, summarize_metrics
 from vanilla.observer import add_improvement, ledger_db_path, list_improvements, observe_workflow
+from vanilla.ops import inspect_production_ops, run_maintenance_check, setup_ops_service
 from vanilla.researcher import ResearchDomain, build_research_strategy, run_research
 from vanilla.tools.calculator import calculate as calc_expr
 from vanilla.tools.clock import clock_diff as diff_clock
@@ -350,6 +351,37 @@ def build_mcp_server(cfg: VanillaConfig | None = None, home: Path | None = None)
         except Exception as exc:
             _track("accounting_log_allowance", provider, 0, t0)
             return f"accounting_log_allowance error: {exc}"
+
+    @mcp.tool(
+        description="Inspect mature-project production readiness (CI, Dependabot, Sentry, Resend, Domain/HTTPS) "
+        "and show what the AI agent handles vs the owner's 1-2 click steps."
+    )
+    def ops_status() -> str:
+        t0 = time.monotonic()
+        items = inspect_production_ops(config)
+        _track("ops_status", "", len(items), t0)
+        return json.dumps([item.__dict__ for item in items], indent=2)
+
+    @mcp.tool(
+        description="Generate production ops config or plain-English setup guide for a mature project "
+        "(service: 'ci', 'dependabot', 'sentry', 'resend', or 'domain'). Set apply_files=true to write CI/Dependabot directly into the repo."
+    )
+    def ops_setup(service: str, apply_files: bool = False) -> str:
+        t0 = time.monotonic()
+        try:
+            res = setup_ops_service(config, service, apply_files=apply_files, home=resolved_home)
+            _track("ops_setup", service, 1, t0)
+            return json.dumps(res, indent=2)
+        except Exception as exc:
+            _track("ops_setup", service, 0, t0)
+            return f"ops_setup error: {exc}"
+
+    @mcp.tool(description="Check hardware, disk, RAM, Docker leftovers, CLI health, and Librarian shelf freshness.")
+    def maintain_check(apply: bool = False) -> str:
+        t0 = time.monotonic()
+        findings = run_maintenance_check(config, apply=apply, home=resolved_home)
+        _track("maintain_check", "apply" if apply else "check", len(findings), t0)
+        return json.dumps([f.__dict__ for f in findings], indent=2)
 
     @mcp.tool(description="Analyze recent light metrics and propose concrete workflow improvements.")
     def workflow_observe(days: int = 14) -> str:

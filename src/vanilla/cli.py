@@ -40,12 +40,14 @@ from vanilla.observer import (
     observe_workflow,
     update_improvement_status,
 )
+from vanilla.onboarding.explainer import CONCEPT_GLOSSARY, lookup_concept
 from vanilla.onboarding.graph import (
     NonInteractivePrompter,
     RichTerminalPrompter,
     format_onboarding_steps_table,
     run_onboarding,
 )
+from vanilla.ops import inspect_production_ops, run_maintenance_check, setup_ops_service
 from vanilla.researcher import ResearchDomain, build_research_strategy, run_research
 from vanilla.routines import (
     render_schedule_instructions,
@@ -69,7 +71,8 @@ lanes_app = typer.Typer(help="Manage and run parallel build lanes (add, remove, 
 coord_app = typer.Typer(help="Interactive Coordinator session & state management.")
 routine_app = typer.Typer(help="4-step weekly routine: Head Librarian -> Researcher -> Accountant -> Site Check.")
 account_app = typer.Typer(help="The Accountant: budgets, subscriptions, Actions minutes, token costs & allowances.")
-mcp_app = typer.Typer(help="Run Vanilla's MCP server (Clock, Calculator, Librarian, Researcher, Accountant, Metrics).")
+ops_app = typer.Typer(help="Production Ops Autopilot: CI, Dependabot, Sentry, Resend, and Domain/HTTPS setup.")
+mcp_app = typer.Typer(help="Run Vanilla's MCP server (Clock, Calculator, Librarian, Researcher, Accountant, Ops, Metrics).")
 tools_app = typer.Typer(help="Direct terminal access to Clock, Calculator, and Librarian.")
 improve_app = typer.Typer(help="User improvement requests and autonomous observer proposals.")
 
@@ -77,6 +80,7 @@ app.add_typer(lanes_app, name="lanes")
 app.add_typer(coord_app, name="coordinator")
 app.add_typer(routine_app, name="routine")
 app.add_typer(account_app, name="account")
+app.add_typer(ops_app, name="ops")
 app.add_typer(mcp_app, name="mcp")
 app.add_typer(tools_app, name="tools")
 app.add_typer(improve_app, name="improve")
@@ -348,6 +352,100 @@ def cmd_research(
     )
     console.print(res["brief_markdown"])
     console.print(f"[dim]Saved brief: {res['saved_path']}[/dim]")
+
+
+@app.command("explain")
+def cmd_explain(
+    term: str | None = typer.Argument(
+        None, help="Any tech term in plain English (e.g. terminal, github, 'pull request', sentry, dns)."
+    ),
+) -> None:
+    """Explain any developer, GitHub, or AI term in plain, jargon-free English."""
+    if not term:
+        table = Table(title="Vanilla Plain-English Glossary (`vanilla explain <term>`)")
+        table.add_column("Term", style="bold cyan")
+        table.add_column("What it means")
+        for key, desc in sorted(CONCEPT_GLOSSARY.items()):
+            table.add_row(key, desc)
+        console.print(table)
+        return
+    hit = lookup_concept(term)
+    if hit:
+        console.print(Panel(hit, title=f"[bold cyan]Plain English: {term}[/bold cyan]", expand=False))
+    else:
+        console.print(
+            f"[yellow]I don't have a built-in glossary card for '{term}' yet.[/yellow] "
+            f"Run `vanilla explain` to list all {len(CONCEPT_GLOSSARY)} built-in terms, "
+            "or ask `vanilla research \"what is " + term + " explained simply\"`."
+        )
+
+
+@app.command("maintain")
+def cmd_maintain(
+    apply: bool = typer.Option(
+        False, "--apply", help="Safely refresh Librarian project & reference shelf indexes now."
+    ),
+) -> None:
+    """One-command hardware, disk, RAM, Docker, CLI, and Librarian shelf upkeep check."""
+    cfg = load_config()
+    findings = run_maintenance_check(cfg, apply=apply)
+    table = Table(title="Vanilla Hardware & Software Maintenance")
+    table.add_column("Area", style="bold")
+    table.add_column("Status")
+    table.add_column("Summary")
+    table.add_column("Next Step")
+    for f in findings:
+        badge = (
+            "[green]OK[/green]"
+            if f.status == "ok"
+            else ("[yellow]WARN[/yellow]" if f.status == "warn" else "[cyan]ACTION[/cyan]")
+        )
+        table.add_row(f.area, badge, f.plain_summary, f.suggested_command or "-")
+    console.print(table)
+
+
+@ops_app.command("status")
+def cmd_ops_status() -> None:
+    """Plain-language Production Readiness Checklist (CI, Dependabot, Sentry, Resend, Domain/HTTPS)."""
+    cfg = load_config()
+    items = inspect_production_ops(cfg)
+    table = Table(title="Production Ops Readiness (Mature Project Autopilot)")
+    table.add_column("Service", style="bold cyan")
+    table.add_column("Status")
+    table.add_column("What it does")
+    table.add_column("Agent handles")
+    table.add_column("Your step")
+    for it in items:
+        badge = (
+            "[green]READY[/green]"
+            if it.status == "ready"
+            else ("[yellow]PARTIAL[/yellow]" if it.status == "partial" else "[dim]NOT SET UP[/dim]")
+        )
+        table.add_row(it.service, badge, it.plain_purpose, it.agent_handles, it.owner_step)
+    console.print(table)
+
+
+@ops_app.command("setup")
+def cmd_ops_setup(
+    service: str = typer.Argument(..., help="Service to set up: ci | dependabot | sentry | resend | domain"),
+    apply: bool = typer.Option(
+        False, "--apply", help="Write generated CI/Dependabot files directly into your project repo."
+    ),
+) -> None:
+    """Generate working CI/Dependabot config or a plain-English agent + owner setup guide (Sentry, Resend, Domain)."""
+    cfg = load_config()
+    try:
+        res = setup_ops_service(cfg, service, apply_files=apply)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[green]{res['summary']}[/green]")
+    for p in res.get("written", []):
+        console.print(f"  Written: {p}")
+    if res.get("next_step"):
+        console.print(f"  Next: {res['next_step']}")
+    if res.get("guide"):
+        console.print(Panel(res["guide"], title=f"[bold cyan]{service.title()} Setup[/bold cyan]", expand=False))
 
 
 @app.command("sync-files")
