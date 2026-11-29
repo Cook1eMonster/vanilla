@@ -210,7 +210,7 @@ def run_head_librarian(
     health_md = "# Health X-Ray\n\nNo project configured.\n"
     if cfg.project and Path(cfg.project.path).is_dir():
         proj_path = Path(cfg.project.path)
-        if cfg.tools.librarian_mode == "builtin":
+        if cfg.tools.keeps_builtin_index:
             lib = BuiltinLibrarian(
                 proj_path,
                 resolved_home / "librarian" / f"{cfg.project.name}.sqlite",
@@ -632,9 +632,14 @@ def run_site_check(
             if (rep_dir / "coordinator-handover.md").exists()
             else ""
         )
+        system_note = (
+            f" Also read `{rep_dir / 'weekly-system-check.md'}` (measured hardware & software changes on this computer, and settings that no longer match it)."
+            if (rep_dir / "weekly-system-check.md").exists()
+            else ""
+        )
         prompt = (
             f"{cfg.tools.core_instruction}\n"
-            f"You are the read-only Director of Operations. Read `{facts_file}`.{research_note}{acct_note}{ceo_note}\n"
+            f"You are the read-only Director of Operations. Read `{facts_file}`.{system_note}{research_note}{acct_note}{ceo_note}\n"
             "Translate the CEO's handover into concrete assembly-lane queue items sized to "
             f"{int(cfg.metrics.context_target_low*100)}%-{int(cfg.metrics.context_target_high*100)}% of each model's context window, "
             "checking moderate FP & pragmatic DDD compliance.\n"

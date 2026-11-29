@@ -33,6 +33,8 @@ Vanilla wraps your AI coding agents (`claude`, `gemini`, and Antigravity) around
 - **Dynamic Build Lanes** — add, remove, list, run, and watch parallel build lanes (`STOP-CHAIN`, `CHAIN-STOP:`, `HOLD`, retry & rate-limit backoff) across Linux, macOS, WSL, and Windows.
 - **Out-of-the-Box Engineering Guardrails** — enforces **OpenSpec** (auto-installed if missing at discovery), stores the 212-page **`modern-web-guidance`** guide on an isolated **Librarian reference shelf** (`search_docs(..., shelf="web-guidance")` — pulled out only when needed so it never bloats context), enforces **moderate FP & pragmatic DDD**, and requires every PR to pass **Code Simplification → Code Review** before pushing or opening.
 - **5-Step Weekly Routine (plain Python cron — acyclic & contained)** — (1) **Head Librarian** → (2) **Weekly Researcher** (CVEs/Dependabot, tech-stack updates, **AI model context-window check with 20%–40% lane sizing budgets**) → (3) **Weekly Accountant** (monthly budget, spend, Actions minutes, tokens & weekly allowances) → (4) **The CEO** (reviews all 3 reports + hardcoded self-audit gaps, hard-capped at **<=2 clarification retours**, drafts long-term structural strategy, hands over to Coordinator) → (5) **Read-Only Coordinator Site Check** (1-page Executive Brief & assembly-lane plan for your sign-off).
+- **GPU Librarian with automatic keyword fallback** — run [`librarian-mcp`](https://github.com/Cook1eMonster/librarian-mcp) (BGE-M3 embeddings + `bge-reranker-v2-m3` on your GPU) and switch on `vanilla tools librarian external`: the same `search_code`, `search_docs`, `find_symbol`, `related_files`, `file_outline` and `search_history` tools are then answered by the reranker. If that server is not running, or does not index the project, built-in keyword search answers instead with no error and nothing to configure. `vanilla doctor` and `vanilla tools librarian` say which one is answering.
+- **Weekly System Check (no AI, runs before the five steps)** — re-reads this computer's hardware (CPU, RAM, GPU, driver) and installed software (CLIs, Python packages), compares them with last week's snapshot, and flags stored settings that no longer match the machine (lanes, test workers, Librarian profile, local runner sizing). It installs and changes nothing: findings land in the weekly brief and the improvement list, one proposal per fix command, for the CEO, the Coordinator, and you to act on.
 - **Hardcoded Self-Audit & Anti-Hallucination Containment** — Librarian, Researcher, and Accountant each end their weekly brief with mandatory **`Conclusion: Identified Gaps & Improvement Proposals`** pairing an **immediate fix** with a **structural prevention**. Python-enforced loop caps (`MAX_CEO_RETOURS = 2`), read-only authority boundaries, fingerprint deduplication, and owner approval gates prevent runaway agent loops.
 - **Light Metrics, Workflow Observer & Improvement Requests** — collects lightweight metrics over time, surfaces evidence-backed improvement proposals, and tracks your own improvement requests.
 
@@ -48,6 +50,21 @@ cd vanilla
 uv sync
 uv run vanilla onboard
 ```
+
+### Desktop shortcut & updates
+
+```bash
+uv run vanilla shortcut     # once: puts a "Vanilla" shortcut on the Desktop
+```
+
+Double-clicking the shortcut opens a terminal and runs `vanilla start`, which:
+
+1. **Looks for a newer Vanilla** on GitHub and lists what changed. Nothing is installed unless you type `update` — then it installs and restarts itself with the new version.
+2. **Checks the tools it needs** (git, uv, an AI assistant) and **starts Docker** in the background if it is installed but not running.
+3. **Runs first-time setup** if this computer has not been onboarded yet.
+4. **Opens the cockpit** and leaves a prompt ready for `vanilla ...` commands.
+
+You can also run `vanilla update` (or `vanilla update --check`) yourself at any time. An update only ever moves this copy forward to exactly what was published on `main`; a copy with hand-made changes, or on another branch, is left untouched and told why. Turn either behaviour off under `launcher:` in `~/.vanilla/config.yaml` (`check_updates`, `start_docker`).
 
 ### Non-interactive quick test
 
@@ -128,6 +145,11 @@ vanilla delivery setup [--apply]
 vanilla delivery token
 vanilla runners pin [--pull]
 
+# Desktop shortcut, launcher & self-update
+vanilla shortcut
+vanilla start [--no-update-check] [--no-docker]
+vanilla update [--check]
+
 # Onboarding, level switching, credentials, setup & health
 vanilla onboard [--reset] [--yes] [--project PATH]
 vanilla level noob|normal|pro
@@ -163,6 +185,7 @@ vanilla account log-expense 14.50 "Staging DB" --provider gcp --category cloud
 vanilla account log-allowance claude 60 --note "mid-week check"
 
 # Weekly 5-step routine & OS scheduling
+vanilla routine system-check
 vanilla routine head-librarian [--skip-agent]
 vanilla routine research [--skip-network]
 vanilla routine accountant [--skip-gh]
@@ -176,6 +199,7 @@ vanilla mcp serve --transport stdio
 vanilla mcp serve --transport streamable-http
 vanilla tools clock [--tz UTC]
 vanilla tools calc "pct(190000, 1000000)"
+vanilla tools librarian [external|builtin|disabled]
 vanilla tools shelves
 vanilla tools refresh [--shelf web-guidance]
 vanilla tools search "authentication"

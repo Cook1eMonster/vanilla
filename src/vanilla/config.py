@@ -263,6 +263,8 @@ class WeeklyRoutineConfig(BaseModel):
     ] = "friday"
     hour: int = Field(default=7, ge=0, le=23)
     minute: int = Field(default=0, ge=0, le=59)
+    # Pre-flight: deterministic hardware & software change report (no AI), before the five steps.
+    system_check_enabled: bool = True
     head_librarian_enabled: bool = True
     head_librarian_agent: AgentName | None = None
     research_enabled: bool = True
@@ -318,6 +320,12 @@ class ToolsConfig(BaseModel):
         default_factory=lambda: list(DEFAULT_ENGINEERING_PRINCIPLES)
     )
     extra_rules: list[str] = Field(default_factory=list)
+
+    @property
+    def keeps_builtin_index(self) -> bool:
+        """The built-in keyword index is maintained in `external` mode too: it is the fallback
+        whenever the GPU Librarian is not running or does not serve the project."""
+        return self.librarian_mode in ("builtin", "external")
 
     def resolve_shelf_path(self, name: str) -> Path | None:
         shelf = self.shelves.get(name)
@@ -472,6 +480,13 @@ class LocalRunnersConfig(BaseModel):
     )
 
 
+class LauncherConfig(BaseModel):
+    """What `vanilla start` (the desktop shortcut) does each time it opens."""
+
+    check_updates: bool = True  # look whether a newer Vanilla was published; installs only when asked
+    start_docker: bool = True  # start Docker in the background when it is installed but not running
+
+
 class UserProfile(BaseModel):
     owner_name: str = ""
     about: str = ""
@@ -500,6 +515,7 @@ class VanillaConfig(BaseModel):
     metrics: MetricsConfig = Field(default_factory=MetricsConfig)
     resource_guard: ResourceGuardConfig = Field(default_factory=ResourceGuardConfig)
     local_runners: LocalRunnersConfig = Field(default_factory=LocalRunnersConfig)
+    launcher: LauncherConfig = Field(default_factory=LauncherConfig)
 
     def get_lane(self, name: str) -> LaneConfig | None:
         for lane in self.lanes:

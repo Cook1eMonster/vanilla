@@ -63,6 +63,7 @@ from vanilla.discovery import discover_environment, discover_hardware
 from vanilla.factory_runner import run_factory_go, save_project_blueprint
 from vanilla.installer import build_install_plan, execute_install_plan, merge_mcp_into_settings
 from vanilla.lanes import check_lane_alerts, lane_status, run_lane
+from vanilla.launcher import check_core_tools, create_desktop_shortcut, ensure_docker_running
 from vanilla.local_runners import (
     compute_optimal_runner_plan,
     decide_ci_routing,
@@ -116,6 +117,7 @@ from vanilla.studio import (
     start_studio,
     update_inbox_ticket,
 )
+from vanilla.system_check import run_weekly_system_check
 from vanilla.templates import (
     apply_generated_files,
     render_queue_template,
@@ -123,7 +125,16 @@ from vanilla.templates import (
 )
 from vanilla.tools.calculator import calculate
 from vanilla.tools.clock import clock_diff, clock_now
+from vanilla.tools.external_librarian import describe_librarian
+from vanilla.tools.external_librarian import reset_caches as reset_librarian_caches
 from vanilla.tools.librarian import BuiltinLibrarian
+from vanilla.updater import (
+    RESTART_EXIT_CODE,
+    UpdateStatus,
+    apply_update,
+    check_for_update,
+    install_root,
+)
 
 app = typer.Typer(
     name="vanilla",
@@ -226,6 +237,118 @@ def cmd_dash() -> None:
             expand=False,
         )
     )
+
+
+def _stdin_is_interactive() -> bool:
+    """True only when a person is at a real terminal (both ends: Windows reports the null device as a TTY)."""
+    import sys
+
+    return bool(sys.stdin and sys.stdin.isatty() and sys.stdout and sys.stdout.isatty())
+
+
+def _print_update_status(status: UpdateStatus) -> None:
+    if status.update_available:
+        console.print(f"[bold yellow]{status.detail}[/bold yellow]  (yours: {status.current} → latest: {status.latest})")
+        for subject in status.changes:
+            console.print(f"  • {subject}")
+        if status.behind > len(status.changes):
+            console.print(f"  … and {status.behind - len(status.changes)} more")
+    elif status.state == "up_to_date":
+        console.print(f"[green]{status.detail}[/green] [dim]({status.current})[/dim]")
+    elif status.state == "local_changes":
+        console.print(f"[yellow]{status.detail}[/yellow]")
+    else:
+        console.print(f"[dim]{status.detail}[/dim]")
+
+
+@app.command("update", rich_help_panel="Everyday Cockpit")
+def cmd_update(
+    check: bool = typer.Option(False, "--check", help="Only look for an update; install nothing."),
+) -> None:
+    """Get the latest Vanilla from GitHub. Only ever moves forward to the published version; never touches your projects."""
+    status = check_for_update()
+    _print_update_status(status)
+    if check or not status.update_available:
+        return
+    result = apply_update()
+    if not result.updated:
+        console.print(f"[red]{result.detail}[/red]")
+        raise typer.Exit(code=1)
+    console.print(f"[green]{result.detail}[/green]")
+
+
+@app.command("start", rich_help_panel="Everyday Cockpit")
+def cmd_start(
+    no_update_check: bool = typer.Option(False, "--no-update-check", help="Skip looking for a newer Vanilla."),
+    no_docker: bool = typer.Option(False, "--no-docker", help="Do not start Docker."),
+) -> None:
+    """What the desktop shortcut runs: look for an update, get this computer ready, open the cockpit."""
+    import subprocess
+    import sys
+
+    cfg = load_config()
+    console.print(f"[bold cyan]Vanilla[/bold cyan] {__version__}")
+
+    # 1. Is there a newer Vanilla? Nothing is installed unless the person types `update`.
+    if cfg.launcher.check_updates and not no_update_check:
+        status = check_for_update()
+        _print_update_status(status)
+        if status.update_available:
+            if _stdin_is_interactive():
+                answer = typer.prompt(
+                    "Type update and press Enter to install it now, or just press Enter to skip",
+                    default="",
+                    show_default=False,
+                )
+                if answer.strip().lower() in ("update", "u", "y", "yes"):
+                    result = apply_update()
+                    if result.updated:
+                        console.print(f"[green]{result.detail}[/green] Restarting with the new version…")
+                        raise typer.Exit(code=RESTART_EXIT_CODE)
+                    console.print(f"[red]{result.detail}[/red]")
+            else:
+                console.print("Run `vanilla update` to install it.")
+
+    # 2. Is everything Vanilla needs here? Docker is started in the background when it is installed.
+    checks = [
+        *check_core_tools(cfg),
+        ensure_docker_running(start=cfg.launcher.start_docker and not no_docker),
+    ]
+    badges = {
+        "ok": "[green]ready[/green]",
+        "starting": "[yellow]starting[/yellow]",
+        "optional": "[dim]not running[/dim]",
+        "missing": "[red]missing[/red]",
+    }
+    table = Table(show_header=False, box=None, padding=(0, 1))
+    for item in checks:
+        table.add_row(item.name, badges[item.state], item.detail + (f"  →  {item.fix}" if item.fix else ""))
+    console.print(table)
+
+    # 3. First time on this computer: guided setup.
+    if not cfg.onboarded:
+        if _stdin_is_interactive():
+            console.print("[bold]First time here — let's set Vanilla up.[/bold]")
+            subprocess.run([sys.executable, "-m", "vanilla.cli", "onboard"], check=False)
+        else:
+            console.print("Vanilla is not set up yet. Run `vanilla onboard`.")
+
+    # 4. The cockpit.
+    cmd_dash()
+
+
+@app.command("shortcut", rich_help_panel="Advanced / Automation")
+def cmd_shortcut() -> None:
+    """Put a Vanilla shortcut on the Desktop: double-click it to check for updates, start Docker and open the cockpit."""
+    root = install_root()
+    if root is None:
+        console.print(
+            "[red]This copy of Vanilla was not installed with `git clone`, so a shortcut cannot point at it.[/red]"
+        )
+        raise typer.Exit(code=1)
+    path = create_desktop_shortcut(root)
+    console.print(f"[green]Shortcut created:[/green] {path}")
+    console.print("Double-click it to open Vanilla. It is safe to delete; run `vanilla shortcut` to make it again.")
 
 
 @app.command("home", rich_help_panel="Everyday Cockpit")
@@ -1125,6 +1248,14 @@ def cmd_setup(
         console.print(f"[green]Registered Vanilla MCP in {gemini_settings}[/green]")
 
 
+_LIBRARIAN_BADGES = {
+    "gpu": "[green]GPU[/green]",
+    "keyword": "[green]KEYWORD[/green]",
+    "fallback": "[yellow]KEYWORD (fallback)[/yellow]",
+    "disabled": "[dim]off[/dim]",
+}
+
+
 @app.command("doctor", rich_help_panel="Everyday Cockpit")
 def cmd_doctor() -> None:
     """Verify environment, installed AI CLIs (Claude & Gemini), hardware, and Vanilla setup."""
@@ -1163,6 +1294,8 @@ def cmd_doctor() -> None:
         f"{hw.cpu_logical_cores} threads, {hw.ram_available_gb:.1f}/{hw.ram_total_gb:.1f} GB RAM free, "
         f"{hw.disk_free_gb:.1f} GB disk free, {len(hw.gpus)} GPU(s)",
     )
+    lib_state, lib_detail = describe_librarian(cfg)
+    table.add_row("Librarian", _LIBRARIAN_BADGES[lib_state], lib_detail)
     console.print(table)
 
 
@@ -1760,6 +1893,16 @@ def cmd_routine_sc(
     console.print(f"[green]Executive brief written:[/green] {out}")
 
 
+@routine_app.command("system-check")
+def cmd_routine_system_check() -> None:
+    """Report what changed on this computer since the last check (hardware, software, mismatched settings). No AI; changes nothing."""
+    out = run_weekly_system_check(load_config())
+    console.print(f"[green]System check written:[/green] {out}")
+    text = out.read_text(encoding="utf-8")
+    summary = text.split("## This computer now", 1)[0].split("## What changed since the last check", 1)[-1]
+    console.print("[bold]What changed since the last check[/bold]" + summary.rstrip())
+
+
 @routine_app.command("weekly")
 def cmd_routine_weekly(
     skip_agent: bool = typer.Option(False, "--skip-agent"),
@@ -1768,6 +1911,9 @@ def cmd_routine_weekly(
 ) -> None:
     """Run the full 5-step weekly chain: Librarian -> Researcher -> Accountant -> CEO -> Coordinator."""
     cfg = load_config()
+    if cfg.weekly_routine.system_check_enabled:
+        sysc = run_weekly_system_check(cfg)
+        console.print(f"[green]Pre-flight (System Check, no AI):[/green] {sysc}")
     if cfg.weekly_routine.head_librarian_enabled:
         hl = run_head_librarian(cfg, skip_agent=skip_agent, agent_override=agent)
         console.print(f"[green]Step 1 (Head Librarian):[/green] {hl}")
@@ -1940,6 +2086,26 @@ def cmd_tools_calc(
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
     console.print(f"{res['expression']} = [bold green]{res['formatted']}[/bold green]")
+
+
+@tools_app.command("librarian")
+def cmd_tools_librarian(
+    mode: str | None = typer.Argument(
+        None, help="Switch mode: `external` (GPU Librarian, keyword fallback), `builtin` (keyword only) or `disabled`. Omit to see which is answering."
+    ),
+) -> None:
+    """Show which Librarian is answering, or switch between the GPU Librarian and built-in keyword search."""
+    cfg = load_config()
+    if mode is not None:
+        if mode not in ("builtin", "external", "disabled"):
+            console.print("[red]Choose one of: external, builtin, disabled.[/red]")
+            raise typer.Exit(code=1)
+        cfg.tools.librarian_mode = mode  # type: ignore[assignment]
+        save_config(cfg)
+        reset_librarian_caches()
+        console.print(f"[green]Librarian mode set to `{mode}`.[/green]")
+    state, detail = describe_librarian(cfg)
+    console.print(f"{_LIBRARIAN_BADGES[state]}  {detail}")
 
 
 @tools_app.command("refresh")

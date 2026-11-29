@@ -34,6 +34,12 @@ Or during `vanilla onboard`, type **`? what is sentry`** at any prompt.
    ```
    Onboarding walks through **14 unskippable steps in two phases**: first a quick 3-step non-agentic form (your name, age, `noob`/`normal`/`pro` level — switchable anytime with `vanilla level`, primary AI choice, and Anthropic/Google sign-in where 1 provider is enough to start), then AI superpowers unlock for the remaining 11 conversational steps (hardware check, reliable tool installs, GitHub, lanes, budget, and weekly autopilot).
 
+   Then put Vanilla on your Desktop, once:
+   ```bash
+   uv run vanilla shortcut
+   ```
+   From now on, **double-click the Vanilla shortcut** to start. It tells you when a newer Vanilla is available (type `update` to get it), starts Docker for you, and opens your cockpit.
+
 2. **Design & Build Your App (From Idea to Live Build in One Flow):**
    - **Explore & Design in Vanilla Studio (`vanilla home`):** Decide your main goal, list desired features, and agree on a reasonable MVP (`vanilla studio blueprint`).
    - **Get UI inspiration without tab overload:** `vanilla design inspire dashboard` shows **at most 3 curated sites** (Dribbble + 2 topic-matched picks).

@@ -63,6 +63,7 @@ from vanilla.studio import create_openspec_handoff, list_coordinator_inbox
 from vanilla.tools.calculator import calculate as calc_expr
 from vanilla.tools.clock import clock_diff as diff_clock
 from vanilla.tools.clock import clock_now as now_clock
+from vanilla.tools.external_librarian import external_librarian_for
 from vanilla.tools.librarian import BuiltinLibrarian
 
 INSTRUCTIONS = (
@@ -225,9 +226,33 @@ def build_mcp_server(
             _track("calculate", expression, 0, t0)
             return f"calculate error: {exc}"
 
+    # GPU Librarian (librarian-mcp), used only in `external` mode. Each Librarian tool below asks it
+    # first and falls back to the built-in keyword index whenever it has no answer for this project.
+    external = external_librarian_for(config)
+
+    def _forward(
+        tool_name: str,
+        arguments: dict[str, object],
+        label: str,
+        started: float,
+        *,
+        shelf: str | None = None,
+    ) -> str | None:
+        if external is None:
+            return None
+        if shelf and shelf not in external.health().repos:
+            return None  # the server has no collection by that name: use the built-in shelf
+        text = external.call(tool_name, arguments, repo=shelf)
+        if text is not None:
+            _track(tool_name, f"gpu:{label}", 1, started)
+        return text
+
     @mcp.tool(description="Search indexed code files (excludes tests by default). Returns paths, line ranges, and excerpts.")
     def search_code(query: str, exclude_tests: bool = True, limit: int | None = None) -> str:
         t0 = time.monotonic()
+        forwarded = _forward("search_code", {"query": query, "exclude_tests": exclude_tests, "limit": limit}, query, t0)
+        if forwarded is not None:
+            return forwarded
         lib = _librarian_for(config, resolved_home)
         if not lib:
             return "Librarian is disabled or no project is configured. Read files directly."
@@ -241,6 +266,15 @@ def build_mcp_server(
     )
     def search_docs(query: str, shelf: str | None = None, limit: int | None = None) -> str:
         t0 = time.monotonic()
+        forwarded = _forward(
+            "search_docs",
+            {"query": query, "limit": limit},
+            f"shelf:{shelf}:{query}" if shelf else query,
+            t0,
+            shelf=shelf,
+        )
+        if forwarded is not None:
+            return forwarded
         lib = _librarian_for(config, resolved_home, shelf=shelf)
         if not lib:
             if shelf:
@@ -254,6 +288,9 @@ def build_mcp_server(
     @mcp.tool(description="Search git commit history to learn why code or safeguards exist.")
     def search_history(query: str, limit: int = 8) -> str:
         t0 = time.monotonic()
+        forwarded = _forward("search_history", {"query": query, "limit": limit}, query, t0)
+        if forwarded is not None:
+            return forwarded
         lib = _librarian_for(config, resolved_home)
         if not lib:
             return "Librarian is disabled or no project is configured."
@@ -264,6 +301,9 @@ def build_mcp_server(
     @mcp.tool(description="Find exact definition sites for a function, class, or heading name.")
     def find_symbol(name: str, limit: int = 12) -> str:
         t0 = time.monotonic()
+        forwarded = _forward("find_symbol", {"name": name}, name, t0)
+        if forwarded is not None:
+            return forwarded
         lib = _librarian_for(config, resolved_home)
         if not lib:
             return "Librarian is disabled or no project is configured."
@@ -274,6 +314,9 @@ def build_mcp_server(
     @mcp.tool(description="Return the symbol/heading outline of a file with line numbers.")
     def file_outline(path: str) -> str:
         t0 = time.monotonic()
+        forwarded = _forward("file_outline", {"path": path}, path, t0)
+        if forwarded is not None:
+            return forwarded
         lib = _librarian_for(config, resolved_home)
         if not lib:
             return "Librarian is disabled or no project is configured."
@@ -284,6 +327,9 @@ def build_mcp_server(
     @mcp.tool(description="List files that most frequently change together with a given path in git history.")
     def related_files(path: str, limit: int = 8) -> str:
         t0 = time.monotonic()
+        forwarded = _forward("related_files", {"path": path}, path, t0)
+        if forwarded is not None:
+            return forwarded
         lib = _librarian_for(config, resolved_home)
         if not lib:
             return "Librarian is disabled or no project is configured."
@@ -297,8 +343,12 @@ def build_mcp_server(
         lib = _librarian_for(config, resolved_home, shelf=shelf)
         if not lib:
             return f"Librarian {'shelf ' + repr(shelf) if shelf else 'project'} is not configured or missing on disk."
-        stats = lib.refresh()
-        _track("refresh_index", shelf or "project", stats["indexed"], t0)
+        stats: dict[str, object] = dict(lib.refresh())
+        # The built-in index is always refreshed (it is the fallback); the GPU Librarian too when in use.
+        gpu_answer = _forward("refresh_index", {}, shelf or "project", t0, shelf=shelf)
+        if gpu_answer is not None:
+            stats["gpu_librarian"] = gpu_answer
+        _track("refresh_index", shelf or "project", int(stats["indexed"]), t0)  # type: ignore[call-overload]
         return json.dumps(stats, indent=2)
 
     @mcp.tool(description="Show Librarian index status, configured project posture, and available reference shelves (e.g. web-guidance).")
@@ -314,8 +364,19 @@ def build_mcp_server(
                 if s_lib
                 else {"indexed": False, "available_on_disk": False, "description": s_cfg.description}
             )
+        report: dict[str, object] = {"project": proj_status, "shelves": shelves_status}
+        if external is not None:
+            server = external.health()
+            report["gpu_librarian"] = {
+                "running": server.reachable,
+                "detail": server.detail,
+                "collections": server.repos,
+                "engine": server.engine,
+                "answers_for_this_project": server.reachable and external.serves_project(),
+                "otherwise": "built-in keyword search answers",
+            }
         _track("index_status", "", 1, t0)
-        return json.dumps({"project": proj_status, "shelves": shelves_status}, indent=2)
+        return json.dumps(report, indent=2)
 
     @mcp.tool(description="Return measured light workflow metrics for the last N days (runs, retries, context fill, tool usage).")
     def metrics_summary(days: int = 7) -> str:

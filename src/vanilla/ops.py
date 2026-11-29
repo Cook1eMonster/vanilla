@@ -388,7 +388,7 @@ def run_maintenance_check(
         )
 
     # 6. Librarian & reference shelves (auto-refresh on --apply)
-    if cfg.tools.librarian_mode == "builtin" and cfg.project and Path(cfg.project.path).is_dir():
+    if cfg.tools.keeps_builtin_index and cfg.project and Path(cfg.project.path).is_dir():
         lib = BuiltinLibrarian(
             Path(cfg.project.path),
             resolved_home / "librarian" / f"{cfg.project.name}.sqlite",

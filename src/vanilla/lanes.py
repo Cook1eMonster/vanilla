@@ -29,6 +29,7 @@ from vanilla.safety import (
     match_gated_paths,
     snapshot_branch_heads,
 )
+from vanilla.tools.external_librarian import external_librarian_for
 from vanilla.tools.librarian import BuiltinLibrarian
 
 QUEUE_LINE_RE = re.compile(
@@ -285,7 +286,12 @@ def run_lane(
             _git(folder, "pull", "--quiet", "--ff-only")
 
         # Best-effort Librarian refresh before starting the next item (skipped when throttled to yield GPU/CPU)
-        if allow_librarian_refresh and cfg.tools.librarian_mode == "builtin" and cfg.project and not dry_run:
+        if allow_librarian_refresh and cfg.tools.keeps_builtin_index and cfg.project and not dry_run:
+            # The GPU Librarian, when in use, re-indexes what the pull changed. Never blocks the lane:
+            # a server that is down or does not serve this project simply answers None.
+            external = external_librarian_for(cfg)
+            if external is not None:
+                external.call("refresh_index", {})
             try:
                 lib = BuiltinLibrarian(
                     Path(cfg.project.path),

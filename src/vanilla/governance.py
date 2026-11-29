@@ -364,6 +364,12 @@ def run_ceo_review(
         for g in _extract_gap_blocks(report_texts[role]):
             all_gaps.append((role, g))
 
+    # Optional deterministic pre-flight: hardware & software changes found by the weekly system check.
+    system_report = rep_dir / "weekly-system-check.md"
+    system_text = system_report.read_text(encoding="utf-8", errors="replace") if system_report.exists() else ""
+    for g in _extract_gap_blocks(system_text):
+        all_gaps.append(("system", g))
+
     # Bounded clarification loop: HARD-CAPPED at `retour_cap <= 2`
     retours_used = 0
     clarification_log: list[dict[str, str]] = []
@@ -394,6 +400,11 @@ def run_ceo_review(
                 f"=== LIBRARIAN ===\n{report_texts['librarian'][:3000]}\n\n"
                 f"=== RESEARCHER ===\n{report_texts['researcher'][:3000]}\n\n"
                 f"=== ACCOUNTANT ===\n{report_texts['accountant'][:3000]}\n\n"
+                + (
+                    f"=== SYSTEM CHECK (measured hardware & software changes) ===\n{system_text[:2000]}\n\n"
+                    if system_text
+                    else ""
+                )
                 + (f"=== CLARIFICATIONS SO FAR ===\n{transcript}\n" if transcript else "")
             )
             if llm_fn is not None:

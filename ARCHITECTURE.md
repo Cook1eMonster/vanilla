@@ -20,7 +20,8 @@ src/vanilla/
 ├── tools/
 │   ├── clock.py          Exact host wall clock, ISO duration diff, bash/PowerShell prompt hooks
 │   ├── calculator.py     Safe AST math/stats evaluator (no eval, bounded exponents)
-│   └── librarian.py      Zero-GPU SQLite FTS5 + regex symbol outline + git co-change index + isolated reference shelves (`web-guidance`)
+│   ├── librarian.py      Zero-GPU SQLite FTS5 + regex symbol outline + git co-change index + isolated reference shelves (`web-guidance`)
+│   └── external_librarian.py  Bridge to the GPU Librarian (`librarian-mcp`: BGE-M3 embeddings + reranker over HTTP MCP); returns None whenever the server is down or does not index the project, so the built-in index answers
 ├── mcp_server.py         FastMCP server (stdio & streamable-http) exposing Clock, Calculator, Librarian/Shelves, Researcher, Accountant, Metrics & Improvements
 ├── researcher.py         Plain-Python strategy-first Researcher (Google default + PubMed/arXiv/GitHub/StackOverflow/YouTube, bounded 1-3 rounds)
 ├── accountant.py         Monthly budget, subscriptions, GitHub Actions minutes, token costs, weekly allowances & end-of-month projection
@@ -41,6 +42,9 @@ src/vanilla/
 ├── lanes.py              Queue parser, cross-platform unattended lane runner (with Claude<->Gemini failover), and read-only lane watcher
 ├── coordinator.py        Interactive Coordinator launcher and <=100-line clock-stamped state file validator
 ├── routines.py           5-step weekly routine (Head Librarian -> Researcher -> Accountant -> CEO -> Site Check) & cron/systemd/Task Scheduler generators
+├── updater.py            Self-update: compares this checkout with `origin/main`, lists what is new, and moves forward by fast-forward only (never when the copy has local changes, its own commits, or sits on another branch)
+├── launcher.py           What the desktop shortcut runs (`vanilla start`): core-tool checks, starting Docker in the background, and writing the Desktop shortcut for macOS, Windows and Linux
+├── system_check.py       Weekly pre-flight (no AI): re-reads hardware & installed software, diffs against last week's snapshot, flags stored settings that no longer match the machine, files grouped proposals
 ├── metrics.py            Light SQLite metrics store (runs + tool calls) and deduplicated Claude `.jsonl` session parser
 ├── observer.py           Evidence-based Workflow Observer (20-40% context band) and unified Improvement Ledger (user requests + proposals)
 ├── templates.py          Generates CLAUDE.md, GEMINI.md, MCP snippets, clock hooks, queue templates, portable skills, and starter GitHub Actions CI
@@ -54,12 +58,13 @@ src/vanilla/
 - `metrics.sqlite` — Light numbers-only telemetry (run durations, retries, context fill, tool call counts/latency). Never stores source code or personal data.
 - `accounting.sqlite` — Monthly expenses, weekly subscription allowance readings, and GitHub Actions minute snapshots.
 - `improvements.sqlite` — Unified backlog of user improvement requests (`source=user`) and observer/self-audit proposals (`source=observer`).
+- `system-snapshot.json` — Last weekly system check's hardware & software facts (model names and version numbers only; no hostname, user name or paths), plus the snapshot it was compared against.
 - `librarian/<project>.sqlite` — Incremental FTS5 + symbol + git-history index for the project.
 - `librarian/shelf-<name>.sqlite` — Isolated `mature`-posture reference shelves (e.g. 212-page `web-guidance`), queried on demand without bloating context.
 - `research/` — Dated concise research briefs saved by the Researcher.
 - `generated/` — Generated `CLAUDE.md`, `GEMINI.md`, MCP snippets, portable skills, queue templates, and starter `ci/ci.yml`.
 - `hooks/` — Cross-platform prompt clock hooks (`local-clock.sh`, `local-clock.ps1`).
-- `reports/` — Dated weekly Head Librarian, Researcher, Accountant, CEO Strategy, Coordinator Handover, and Executive Briefs.
+- `reports/` — Dated weekly System Check, Head Librarian, Researcher, Accountant, CEO Strategy, Coordinator Handover, and Executive Briefs.
 - `logs/lanes/` — Per-attempt lane logs and `gave-up-<lane>.txt` markers.
 
 ## Core Design Invariants
@@ -67,7 +72,7 @@ src/vanilla/
 1. **No onboarding step can be skipped.** Every LangGraph node verifies all earlier steps are recorded in `completed_steps`, and `validate_all_steps_completed` verifies all 14 steps finished (Phase 1 Steps 1–3 strictly non-agentic; Phase 2 Steps 4–14 AI-superpowered).
 2. **Measured, never estimated.** Time comes from the host clock; arithmetic comes from the AST calculator; session token usage deduplicates streaming request IDs so numbers are never inflated.
 3. **Read-only means enforced.** Weekly Site Checks run deterministic read-only collectors first and constrain the agent's write permissions to a single brief file.
-4. **Zero-GPU default, GPU optional.** Any developer can run `uv sync && uv run vanilla onboard` without installing PyTorch/CUDA, while users with a dedicated GPU server can point `librarian_mode: external` to `librarian-mcp`.
+4. **Zero-GPU default, GPU optional.** Any developer can run `uv sync && uv run vanilla onboard` without installing PyTorch/CUDA. With `librarian_mode: external` (`vanilla tools librarian external`), Vanilla's own Librarian tools forward to a running [`librarian-mcp`](https://github.com/Cook1eMonster/librarian-mcp) server and fall back to the built-in keyword index whenever that server is not running or does not index the project. The agent sees one set of tools either way, and the built-in index is kept fresh in both modes. Vanilla does not install or start `librarian-mcp`, and does not register projects in its `repos.yaml`.
 5. **Containment against runaway or hallucinated agent loops.**
    - **Code-enforced caps**: `MAX_CEO_RETOURS = 2`, `MAX_GAPS_PER_REPORT = 5`, `MAX_CEO_INITIATIVES = 5`, `max_rounds <= 3` in Researcher.
    - **Acyclic DAG**: `Librarian -> Researcher -> Accountant -> CEO (<=2 bounded retours) -> Coordinator -> Human`. No open agent-to-agent chatrooms.
