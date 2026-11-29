@@ -634,27 +634,36 @@ def cmd_runners_generate() -> None:
 
 @runners_app.command("sync")
 def cmd_runners_sync(
-    dry_run: bool = typer.Option(False, "--dry-run", help="Preview docker pause/unpause/update commands without executing."),
+    agentic: bool = typer.Option(
+        True, "--agentic/--no-agentic", help="Trigger cheap model (Haiku / Flash-Lite) on high resource utilization."
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Preview docker stop/start/update commands without executing."),
 ) -> None:
-    """Run one Resource Monitor -> Docker Runners auto-throttle feedback cycle."""
+    """Run one Resource Monitor -> (High-Load Agentic Auto-Throttle) -> Docker Runners feedback cycle."""
     cfg = load_config()
-    res = run_runner_feedback_loop(cfg, once=True, dry_run=dry_run, log_fn=console.print)
+    res = run_runner_feedback_loop(cfg, once=True, agentic=agentic, dry_run=dry_run, log_fn=console.print)
     console.print_json(json.dumps(res))
 
 
 @runners_app.command("watch")
 def cmd_runners_watch(
-    every: int = typer.Option(15, "--every", help="Feedback polling interval in seconds."),
+    every: int = typer.Option(15, "--every", help="Zero-token tripwire polling interval in seconds."),
     once: bool = typer.Option(False, "--once", help="Run one cycle and exit."),
+    agentic: bool = typer.Option(
+        True, "--agentic/--no-agentic", help="Trigger cheap model (Haiku / Flash-Lite) when high utilization occurs."
+    ),
     dry_run: bool = typer.Option(False, "--dry-run", help="Preview commands without executing."),
 ) -> None:
-    """Run the continuous Resource Monitor <-> Local Docker Runners auto-throttle feedback daemon."""
+    """Run the event-driven Resource Monitor <-> Local Docker Runners feedback loop (0 tokens when calm; cheap agentic throttle on high load)."""
     cfg = load_config()
     console.print(
-        f"[bold cyan]Starting Resource Monitor <-> Local Docker Runners feedback loop[/bold cyan] (every {every}s, Ctrl+C to stop)..."
+        f"[bold cyan]Starting event-driven Resource Monitor <-> Local Docker Runners feedback loop[/bold cyan] "
+        f"(tripwire every {every}s, agentic={'ON' if agentic else 'OFF'}, Ctrl+C to stop)..."
     )
     try:
-        run_runner_feedback_loop(cfg, once=once, every_sec=every, dry_run=dry_run, log_fn=console.print)
+        run_runner_feedback_loop(
+            cfg, once=once, every_sec=every, agentic=agentic, dry_run=dry_run, log_fn=console.print
+        )
     except KeyboardInterrupt:
         console.print("[green]Runner auto-throttle feedback loop stopped.[/green]")
 

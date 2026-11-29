@@ -27,10 +27,18 @@ from vanilla.local_runners import (
     render_runners_compose_yaml,
     run_hourly_resource_check,
     sync_runners_with_throttle,
+    trigger_agentic_autothrottle,
     write_runners_compose,
 )
 from vanilla.mcp_server import build_mcp_server
-from vanilla.resource_monitor import ThrottleDecision
+from vanilla.resource_monitor import (
+    GpuLiveStats,
+    ProcessEntry,
+    ResourceSnapshot,
+    ThrottleDecision,
+    diagnose_system_issues,
+    evaluate_throttle,
+)
 from vanilla.templates import render_github_ci_workflow
 
 
@@ -171,12 +179,104 @@ def test_hourly_resource_check_cheap_models_and_schedule(tmp_path: Path, monkeyp
     res = run_hourly_resource_check(cfg, skip_agent=True, dry_run=True, home=home)
     assert res["ai_invoked"] is False
     assert Path(res["report_path"]).exists()
-    assert "Hourly Resource & Runner Check" in Path(res["report_path"]).read_text(encoding="utf-8")
+    assert "Resource & Auto-Throttle Check" in Path(res["report_path"]).read_text(encoding="utf-8")
 
     sched = render_hourly_runner_schedule(cfg)
     assert sched["cron"] == "0 * * * * vanilla runners hourly"
     assert "OnCalendar=hourly" in sched["systemd_timer"]
     assert "Vanilla-Hourly-Runners" in sched["windows_powershell"]
+
+
+def test_event_driven_agentic_autothrottle_triggers_only_on_high_load_with_cooldown_and_floor(tmp_path: Path):
+    home = tmp_path / "ahome"
+    cfg = VanillaConfig(project=ProjectConfig(name="demo", path=str(tmp_path)))
+    save_config(cfg, home=home)
+
+    calls: list[tuple[str, str]] = []
+
+    def _mock_haiku(prompt: str, model: str, agent) -> str:
+        calls.append((agent.value, model))
+        return json.dumps(
+            {
+                "action": "disable_runners",
+                "reason": "Unlisted 3D game MyIndieGame.exe using 78% GPU",
+                "suspected_cause": "Unlisted game",
+                "user_alert": "",
+            }
+        )
+
+    # 1. Calm PC -> tripwire does NOT fire -> 0 AI tokens spent
+    calm = ResourceSnapshot(
+        sampled_at="2026-11-29T14:30:00+01:00",
+        cpu_pct=12.0,
+        ram_total_gb=32.0,
+        ram_available_gb=22.0,
+        ram_used_pct=31.0,
+        swap_used_pct=2.0,
+        disk_free_gb=200.0,
+    )
+    base_calm = evaluate_throttle(calm, cfg.resource_guard, base_workers=4)
+    dec_calm, meta_calm = trigger_agentic_autothrottle(
+        cfg, calm, base_calm, [], home=home, ai_caller=_mock_haiku
+    )
+    assert dec_calm.state == "full_speed"
+    assert meta_calm["triggered_by_high_load"] is False
+    assert meta_calm["ai_invoked"] is False
+    assert len(calls) == 0
+
+    # 2. High resource utilization (unlisted game spikes GPU to 78%) -> triggers Haiku once
+    busy = ResourceSnapshot(
+        sampled_at="2026-11-29T14:31:00+01:00",
+        cpu_pct=82.0,
+        ram_total_gb=32.0,
+        ram_available_gb=14.0,
+        ram_used_pct=56.0,
+        swap_used_pct=5.0,
+        disk_free_gb=200.0,
+        gpus=[GpuLiveStats(name="RTX 3080", utilization_pct=78.0, vram_used_mb=7200, vram_total_mb=12288, vram_used_pct=58.6, temperature_c=68)],
+        top_cpu_processes=[ProcessEntry(pid=777, name="MyIndieGame.exe", cpu_pct=65.0, ram_mb=6200.0)],
+    )
+    base_busy = evaluate_throttle(busy, cfg.resource_guard, base_workers=4)
+    issues_busy = diagnose_system_issues(busy, cfg.resource_guard)
+    dec_busy, meta_busy = trigger_agentic_autothrottle(
+        cfg, busy, base_busy, issues_busy, home=home, ai_caller=_mock_haiku
+    )
+    assert meta_busy["triggered_by_high_load"] is True
+    assert meta_busy["ai_invoked"] is True
+    assert dec_busy.state == "standstill"
+    assert "haiku" in calls[0][1].lower()
+
+    # 3. Sustained high load 10s later -> cooldown skips re-calling model (0 extra tokens!)
+    _dec2, meta2 = trigger_agentic_autothrottle(
+        cfg, busy, base_busy, issues_busy, home=home, ai_caller=_mock_haiku
+    )
+    assert meta2["cooldown_skipped"] is True
+    assert meta2["ai_invoked"] is False
+    assert len(calls) == 1
+
+    # 4. Hard safety floor: even if model says `full_speed`, GPU overheating (>=83C) forces standstill!
+    hot = ResourceSnapshot(
+        sampled_at="2026-11-29T14:35:00+01:00",
+        cpu_pct=60.0,
+        ram_total_gb=32.0,
+        ram_available_gb=18.0,
+        ram_used_pct=44.0,
+        swap_used_pct=4.0,
+        disk_free_gb=200.0,
+        gpus=[GpuLiveStats(name="RTX 3080", utilization_pct=88.0, vram_used_mb=9000, vram_total_mb=12288, vram_used_pct=73.2, temperature_c=89)],
+    )
+    base_hot = evaluate_throttle(hot, cfg.resource_guard, base_workers=4)
+    dec_hot, _meta_hot = trigger_agentic_autothrottle(
+        cfg,
+        hot,
+        base_hot,
+        diagnose_system_issues(hot, cfg.resource_guard),
+        force_ai=True,
+        home=home,
+        ai_caller=lambda _p, _m, _a: '{"action": "full_speed", "reason": "looks fine"}',
+    )
+    assert dec_hot.state == "standstill"
+    assert any("safety floor" in r.lower() for r in dec_hot.reasons)
 
 
 def test_runners_cli_and_mcp_tools(tmp_path: Path, monkeypatch):

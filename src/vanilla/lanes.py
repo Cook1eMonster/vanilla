@@ -222,6 +222,14 @@ def run_lane(
             while True:
                 snap = sample_system_resources(cfg.resource_guard, disk_path=folder, home=resolved_home)
                 decision = evaluate_throttle(snap, cfg.resource_guard, base_workers=workers)
+                if decision.state != "full_speed" and cfg.resource_guard.agentic_autothrottle:
+                    from vanilla.local_runners import trigger_agentic_autothrottle
+                    from vanilla.resource_monitor import diagnose_system_issues
+
+                    issues = diagnose_system_issues(snap, cfg.resource_guard)
+                    decision, _ameta = trigger_agentic_autothrottle(
+                        cfg, snap, decision, issues, dry_run=dry_run, home=resolved_home
+                    )
                 if cfg.local_runners.enabled and cfg.local_runners.throttle_feedback_enabled:
                     from vanilla.local_runners import sync_runners_with_throttle
 

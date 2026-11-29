@@ -15,7 +15,9 @@ STRICT CONTAINMENT: Vanilla ONLY inspects and controls containers bearing the ex
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -36,6 +38,8 @@ from vanilla.config import (
     vanilla_home,
 )
 from vanilla.resource_monitor import (
+    DiagnosticIssue,
+    ResourceSnapshot,
     ThrottleDecision,
     diagnose_system_issues,
     evaluate_throttle,
@@ -377,9 +381,236 @@ def sync_runners_with_throttle(
 
 
 def cheap_model_for(cfg: VanillaConfig, agent: AgentName) -> str:
-    """Return the configured ultra-cheap model for hourly triage (Haiku for Claude, Flash-Lite for Gemini)."""
+    """Return the configured ultra-cheap model for resource triage (Haiku for Claude, Flash-Lite for Gemini)."""
     defaults = {"claude": "claude-haiku-4-5", "gemini": "gemini-2.5-flash-lite"}
     return cfg.local_runners.hourly_cheap_models.get(agent.value) or defaults[agent.value]
+
+
+ALLOWED_AGENTIC_ACTIONS = {"full_speed", "throttle_half", "disable_runners", "standstill_all"}
+
+
+def _agentic_cooldown_file(home: Path) -> Path:
+    d = home / "logs"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "agentic-throttle-last.json"
+
+
+def is_high_resource_trigger(
+    snap: ResourceSnapshot,
+    decision: ThrottleDecision,
+    issues: list[DiagnosticIssue],
+) -> bool:
+    """Zero-token deterministic tripwire: returns True ONLY when host utilization is high or an issue is flagged."""
+    if decision.state != "full_speed":
+        return True
+    return any(i.severity in ("critical", "warning") for i in issues)
+
+
+def _cooldown_allows_agentic(home: Path, cooldown_min: int, *, force: bool = False) -> bool:
+    if force:
+        return True
+    cfile = _agentic_cooldown_file(home)
+    if not cfile.exists():
+        return True
+    try:
+        data = json.loads(cfile.read_text(encoding="utf-8"))
+        last_ts = float(data.get("epoch", 0.0))
+        return (time.time() - last_ts) >= max(60.0, cooldown_min * 60.0)
+    except (ValueError, OSError):
+        return True
+
+
+def _record_agentic_invocation(home: Path, payload: dict[str, Any]) -> None:
+    cfile = _agentic_cooldown_file(home)
+    cfile.write_text(
+        json.dumps({"epoch": time.time(), "at": clock_now()["local_iso"], **payload}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
+def parse_agentic_throttle_response(raw_text: str) -> dict[str, str] | None:
+    """Extract and strictly validate the cheap model's JSON action response."""
+    if not raw_text:
+        return None
+    m = re.search(r"\{[\s\S]*?\}", raw_text)
+    if not m:
+        return None
+    try:
+        data = json.loads(m.group(0))
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    action = str(data.get("action") or "").strip().lower()
+    if action not in ALLOWED_AGENTIC_ACTIONS:
+        return None
+    return {
+        "action": action,
+        "reason": str(data.get("reason") or "").strip()[:240],
+        "suspected_cause": str(data.get("suspected_cause") or "").strip()[:160],
+        "user_alert": str(data.get("user_alert") or "").strip()[:240],
+    }
+
+
+def apply_agentic_decision_with_safety_floor(
+    base_decision: ThrottleDecision,
+    snap: ResourceSnapshot,
+    cfg: VanillaConfig,
+    agentic: dict[str, str],
+) -> ThrottleDecision:
+    """Apply the cheap model's nuanced decision while enforcing hard non-negotiable safety floors.
+
+    The model can NEVER override thermal protection (>= gpu_temp_warn_c), critical low RAM,
+    or manual Gaming Mode pause back to `full_speed`.
+    """
+    hard_standstill = (
+        snap.manual_pause_active
+        or snap.ram_available_gb < cfg.resource_guard.min_free_ram_gb
+        or any(
+            g.temperature_c is not None and g.temperature_c >= cfg.resource_guard.gpu_temp_warn_c
+            for g in snap.gpus
+        )
+    )
+    action = agentic["action"]
+    reason = f"Agentic auto-throttle ({action}): {agentic['reason'] or agentic['suspected_cause'] or 'high load'}"
+
+    if hard_standstill:
+        return ThrottleDecision(
+            state="standstill",
+            recommended_workers=0,
+            allow_gpu_librarian=False,
+            low_priority=True,
+            reasons=[*base_decision.reasons, f"{reason} (hard safety floor enforced)"],
+        )
+
+    if action in ("disable_runners", "standstill_all"):
+        return ThrottleDecision(
+            state="standstill",
+            recommended_workers=0 if action == "standstill_all" else max(1, base_decision.recommended_workers),
+            allow_gpu_librarian=False,
+            low_priority=True,
+            reasons=[reason],
+        )
+    if action == "throttle_half":
+        base_w = max(1, cfg.hardware.recommended_test_workers // 2)
+        return ThrottleDecision(
+            state="throttled",
+            recommended_workers=base_w,
+            allow_gpu_librarian=False,
+            low_priority=True,
+            reasons=[reason],
+        )
+    # action == "full_speed" (model judged the spike to be a brief benign burst, no hard floor tripped)
+    return ThrottleDecision(
+        state="full_speed",
+        recommended_workers=max(1, cfg.hardware.recommended_test_workers),
+        allow_gpu_librarian=True,
+        low_priority=False,
+        reasons=[reason],
+    )
+
+
+def trigger_agentic_autothrottle(
+    cfg: VanillaConfig,
+    snap: ResourceSnapshot,
+    base_decision: ThrottleDecision,
+    issues: list[DiagnosticIssue],
+    *,
+    force_ai: bool = False,
+    skip_agent: bool = False,
+    dry_run: bool = False,
+    agent_override: AgentName | None = None,
+    home: Path | None = None,
+    ai_caller: Callable[[str, str, AgentName], str] | None = None,
+) -> tuple[ThrottleDecision, dict[str, Any]]:
+    """Event-driven cheap-model auto-throttle:
+
+    1. Quiet PC -> returns immediately with 0 AI tokens spent.
+    2. High resource utilization / flagged issue -> checks cooldown (default 60 min).
+    3. Invokes cheap fast model (Claude Haiku / Gemini Flash-Lite) with live Task-Manager
+       process & GPU stats to decide `full_speed | throttle_half | disable_runners | standstill_all`
+       and flag root causes in plain English.
+    4. Enforces hard safety floors and falls back cleanly to `base_decision` if offline.
+    """
+    resolved_home = home or vanilla_home()
+    agent = agent_override or cfg.user.primary_agent
+    cheap_model = cheap_model_for(cfg, agent)
+    triggered = is_high_resource_trigger(snap, base_decision, issues)
+
+    meta: dict[str, Any] = {
+        "triggered_by_high_load": triggered,
+        "cheap_model": f"{agent.value}/{cheap_model}",
+        "ai_invoked": False,
+        "cooldown_skipped": False,
+        "agentic_action": None,
+        "user_alert": "",
+    }
+
+    if not cfg.resource_guard.agentic_autothrottle or skip_agent:
+        return base_decision, meta
+    if not triggered and not force_ai:
+        return base_decision, meta
+    if not _cooldown_allows_agentic(resolved_home, cfg.resource_guard.agentic_cooldown_min, force=force_ai):
+        meta["cooldown_skipped"] = True
+        return base_decision, meta
+    if dry_run and ai_caller is None:
+        meta["note"] = "dry-run: would invoke cheap agentic auto-throttle on high load"
+        return base_decision, meta
+
+    top_procs = [
+        f"{p.name}(pid={p.pid}, cpu={p.cpu_pct}%, ram={p.ram_mb:.0f}MB)"
+        for p in snap.top_cpu_processes[:6]
+    ]
+    gpu_txt = [
+        f"{g.name}: util={g.utilization_pct}%, vram={g.vram_used_pct}%, temp={g.temperature_c}C"
+        for g in snap.gpus
+    ]
+    prompt = (
+        f"{cfg.tools.core_instruction}\n"
+        "You are Vanilla's event-driven Auto-Throttle controller triggered by high host resource utilization.\n"
+        "Choose the best action for Vanilla's background Docker runners & lanes to privilege the user's PC/gaming.\n"
+        "Respond with ONLY a single JSON object (no markdown fences) with keys:\n"
+        '  {"action": "full_speed|throttle_half|disable_runners|standstill_all", '
+        '"reason": "short plain-English reason", '
+        '"suspected_cause": "e.g. unlisted game, video render, RAM leak, or benign spike", '
+        '"user_alert": "optional short alert if a stuck/overheating process needs user attention, else empty"}\n\n'
+        f"CPU: {snap.cpu_pct}% | RAM free: {snap.ram_available_gb}/{snap.ram_total_gb} GB | Swap: {snap.swap_used_pct}%\n"
+        f"GPU: {gpu_txt or ['none']} | Detected foreground apps: {snap.detected_foreground_apps}\n"
+        f"Top processes: {', '.join(top_procs)}\n"
+        f"Rule-based baseline: {base_decision.state} ({'; '.join(base_decision.reasons)})\n"
+        f"Diagnostics: {[f'{i.severity}:{i.title}' for i in issues]}\n"
+    )
+
+    raw_output = ""
+    if ai_caller is not None:
+        raw_output = ai_caller(prompt, cheap_model, agent)
+        meta["ai_invoked"] = True
+    else:
+        backend = get_backend(agent)
+        if backend.find_binary():
+            res = backend.run(
+                AgentRunRequest(
+                    prompt=prompt,
+                    cwd=resolved_home,
+                    mode=RunMode.READ_ONLY,
+                    model=cheap_model,
+                    session_name="agentic-autothrottle",
+                )
+            )
+            raw_output = (res.stdout or "").strip()
+            meta["ai_invoked"] = True
+
+    parsed = parse_agentic_throttle_response(raw_output)
+    if parsed:
+        meta["agentic_action"] = parsed
+        meta["user_alert"] = parsed["user_alert"]
+        _record_agentic_invocation(resolved_home, {"model": meta["cheap_model"], **parsed})
+        final_decision = apply_agentic_decision_with_safety_floor(base_decision, snap, cfg, parsed)
+        return final_decision, meta
+
+    if meta["ai_invoked"]:
+        _record_agentic_invocation(resolved_home, {"model": meta["cheap_model"], "fallback": base_decision.state})
+    return base_decision, meta
 
 
 def run_hourly_resource_check(
@@ -391,70 +622,50 @@ def run_hourly_resource_check(
     agent_override: AgentName | None = None,
     home: Path | None = None,
     runner_fn: Callable[[list[str]], tuple[int, str]] | None = None,
+    ai_caller: Callable[[str, str, AgentName], str] | None = None,
 ) -> dict[str, Any]:
-    """Run the once-per-hour Resource Monitor + Docker Runner disable/re-enable check.
+    """Run the Resource Monitor + event-driven cheap Agentic Auto-Throttle + Docker Runner sync.
 
     Token economy:
-      - Deterministic Python measures resources, disables/re-enables runners, and flags diagnostics (0 tokens).
-      - Calls a cheap fast model (Claude Haiku or Gemini Flash-Lite) ONLY when a diagnostic issue or
-        runner state change occurred (or when `force_ai=True`), keeping token spend near zero on quiet hours.
+      - Quiet PC -> deterministic Python checks resources & re-enables stopped runners (0 AI tokens).
+      - High utilization / flagged issue -> triggers cheap fast model (Claude Haiku / Gemini Flash-Lite)
+        subject to cooldown to classify the workload (e.g. unlisted game vs stuck process) and choose
+        whether to throttle, disable runners (`docker stop`), or go to full standstill.
     """
     resolved_home = home or vanilla_home()
     anchor = Path(cfg.project.path) if (cfg.project and Path(cfg.project.path).is_dir()) else Path.cwd()
     now = clock_now()
 
     snap = sample_system_resources(cfg.resource_guard, disk_path=anchor, home=resolved_home)
-    decision = evaluate_throttle(
+    base_decision = evaluate_throttle(
         snap, cfg.resource_guard, base_workers=cfg.hardware.recommended_test_workers
     )
     issues = diagnose_system_issues(snap, cfg.resource_guard)
+    decision, agentic_meta = trigger_agentic_autothrottle(
+        cfg,
+        snap,
+        base_decision,
+        issues,
+        force_ai=force_ai,
+        skip_agent=skip_agent,
+        dry_run=dry_run,
+        agent_override=agent_override,
+        home=resolved_home,
+        ai_caller=ai_caller,
+    )
     sync_res = sync_runners_with_throttle(cfg, decision, dry_run=dry_run, runner_fn=runner_fn)
-
-    agent = agent_override or cfg.user.primary_agent
-    cheap_model = cheap_model_for(cfg, agent)
-    ai_note = ""
-    ai_invoked = False
-
-    should_call_ai = (not skip_agent) and (force_ai or bool(issues) or bool(sync_res["actions"]))
-    if should_call_ai and not dry_run:
-        backend = get_backend(agent)
-        if backend.find_binary():
-            summary_facts = (
-                f"Time: {now['local_human']}\n"
-                f"Throttle state: {decision.state} ({'; '.join(decision.reasons)})\n"
-                f"CPU: {snap.cpu_pct}% | RAM free: {snap.ram_available_gb}/{snap.ram_total_gb} GB | Disk free: {snap.disk_free_gb} GB\n"
-                f"Runner actions: {len(sync_res['actions'])}\n"
-                f"Issues: {[f'{i.severity}:{i.title} - {i.detail}' for i in issues]}\n"
-            )
-            prompt = (
-                f"{cfg.tools.core_instruction}\n"
-                "You are Vanilla's hourly PC health & runner triage assistant (cheap fast model).\n"
-                "Read the exact telemetry below and output at most 5 concise plain-English bullet lines: "
-                "what changed, whether any process/thermal issue needs the user's attention, and one clear next step.\n\n"
-                + summary_facts
-            )
-            res = backend.run(
-                AgentRunRequest(
-                    prompt=prompt,
-                    cwd=resolved_home,
-                    mode=RunMode.READ_ONLY,
-                    model=cheap_model,
-                    session_name="hourly-resource-check",
-                )
-            )
-            ai_invoked = True
-            ai_note = (res.stdout or "").strip()[:1200]
 
     reports_dir = resolved_home / "reports"
     reports_dir.mkdir(parents=True, exist_ok=True)
     report_path = reports_dir / "hourly-resources-latest.md"
     lines = [
-        f"# Hourly Resource & Runner Check — {now['local_human']}",
+        f"# Resource & Auto-Throttle Check — {now['local_human']}",
         "",
         f"- **Auto-Throttle State:** `{decision.state.upper()}` ({'; '.join(decision.reasons)})",
         f"- **Host:** CPU {snap.cpu_pct:.1f}% | RAM {snap.ram_available_gb:.1f}/{snap.ram_total_gb:.1f} GB free | Disk {snap.disk_free_gb:.1f} GB free",
         f"- **Managed Runners:** {sync_res['containers_seen']} seen | {len(sync_res['actions'])} action(s)",
-        f"- **Cheap Triage Model:** `{agent.value}/{cheap_model}` (invoked={ai_invoked})",
+        f"- **Event-Driven Agentic Triage:** `{agentic_meta['cheap_model']}` "
+        f"(high_load_triggered={agentic_meta['triggered_by_high_load']}, invoked={agentic_meta['ai_invoked']}, cooldown_skipped={agentic_meta['cooldown_skipped']})",
         "",
         "## Runner Actions",
         *(
@@ -468,16 +679,29 @@ def run_hourly_resource_check(
             or ["- Clean: no issues detected."]
         ),
     ]
-    if ai_note:
-        lines += ["", f"## Triage Summary ({cheap_model})", ai_note]
+    if agentic_meta.get("agentic_action"):
+        act = agentic_meta["agentic_action"]
+        lines += [
+            "",
+            f"## Agentic Auto-Throttle Decision ({agentic_meta['cheap_model']})",
+            f"- **Action:** `{act['action']}`",
+            f"- **Suspected Cause:** {act['suspected_cause'] or 'n/a'}",
+            f"- **Reason:** {act['reason'] or 'n/a'}",
+        ]
+        if act.get("user_alert"):
+            lines.append(f"- **User Alert:** {act['user_alert']}")
     lines.append("")
     report_path.write_text("\n".join(lines), encoding="utf-8")
 
     return {
         "checked_at": now["local_iso"],
         "state": decision.state,
-        "cheap_model": f"{agent.value}/{cheap_model}",
-        "ai_invoked": ai_invoked,
+        "cheap_model": agentic_meta["cheap_model"],
+        "triggered_by_high_load": agentic_meta["triggered_by_high_load"],
+        "ai_invoked": agentic_meta["ai_invoked"],
+        "cooldown_skipped": agentic_meta["cooldown_skipped"],
+        "agentic_action": agentic_meta["agentic_action"],
+        "user_alert": agentic_meta["user_alert"],
         "actions": sync_res["actions"],
         "diagnostics_count": len(issues),
         "report_path": str(report_path),
@@ -512,31 +736,54 @@ def run_runner_feedback_loop(
     *,
     once: bool = False,
     every_sec: int = 15,
+    agentic: bool = True,
     dry_run: bool = False,
     home: Path | None = None,
     log_fn: Any = print,
     runner_fn: Callable[[list[str]], tuple[int, str]] | None = None,
+    ai_caller: Callable[[str, str, AgentName], str] | None = None,
 ) -> dict[str, Any]:
-    """Run the live Resource Monitor <-> Local Docker Runners auto-throttle feedback loop."""
+    """Run the live Resource Monitor <-> Local Docker Runners feedback loop.
+
+    Uses 0 AI tokens while the PC is calm; the moment high resource utilization or a diagnostic
+    issue trips, fires the event-driven cheap agentic auto-throttle (Haiku / Flash-Lite, subject
+    to cooldown) and applies its safe disable/throttle/re-enable decision to Vanilla's runners.
+    """
     resolved_home = home or vanilla_home()
     anchor = Path(cfg.project.path) if (cfg.project and Path(cfg.project.path).is_dir()) else Path.cwd()
     last_result: dict[str, Any] = {}
     while True:
         snap = sample_system_resources(cfg.resource_guard, disk_path=anchor, home=resolved_home)
-        decision = evaluate_throttle(
+        base_decision = evaluate_throttle(
             snap, cfg.resource_guard, base_workers=cfg.hardware.recommended_test_workers
         )
+        issues = diagnose_system_issues(snap, cfg.resource_guard)
+        decision, agentic_meta = trigger_agentic_autothrottle(
+            cfg,
+            snap,
+            base_decision,
+            issues,
+            skip_agent=not agentic,
+            dry_run=dry_run,
+            home=resolved_home,
+            ai_caller=ai_caller,
+        )
         res = sync_runners_with_throttle(cfg, decision, dry_run=dry_run, runner_fn=runner_fn)
+        res["agentic"] = agentic_meta
         last_result = res
-        if res["actions"]:
+        if res["actions"] or agentic_meta["ai_invoked"]:
             log_fn(
-                f"[runners-feedback] state={decision.state.upper()} -> "
+                f"[runners-feedback] state={decision.state.upper()} | "
+                f"agentic_invoked={agentic_meta['ai_invoked']} -> "
                 f"{len(res['actions'])} container action(s) ({'; '.join(decision.reasons)})"
             )
+            if agentic_meta.get("user_alert"):
+                log_fn(f"[runners-alert] {agentic_meta['user_alert']}")
         elif once:
             log_fn(
                 f"[runners-feedback] state={decision.state.upper()} | "
-                f"managed_containers={res['containers_seen']} | docker_ready={res['docker_ready']}"
+                f"managed_containers={res['containers_seen']} | docker_ready={res['docker_ready']} | "
+                f"agentic_triggered={agentic_meta['triggered_by_high_load']}"
             )
         if once:
             break
