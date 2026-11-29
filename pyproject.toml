@@ -26,6 +26,7 @@ dependencies = [
     "typer>=0.15,<1",
     "rich>=13.9,<15",
     "psutil>=6.0,<8",
+    "tzdata>=2024.1; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]

@@ -10,11 +10,16 @@ def clock_now(tz: str | None = None) -> dict[str, object]:
     """Return exact current wall-clock time from the host OS."""
     now_utc = datetime.now(UTC)
     if tz:
-        try:
-            zone = ZoneInfo(tz)
-            local = now_utc.astimezone(zone)
-        except ZoneInfoNotFoundError as exc:
-            raise ValueError(f"Unknown IANA timezone '{tz}'. Example: 'UTC', 'Europe/Paris', 'America/New_York'.") from exc
+        if tz.upper() in ("UTC", "ETC/UTC", "Z"):
+            local = now_utc
+        else:
+            try:
+                zone = ZoneInfo(tz)
+                local = now_utc.astimezone(zone)
+            except ZoneInfoNotFoundError as exc:
+                raise ValueError(
+                    f"Unknown IANA timezone '{tz}'. Example: 'UTC', 'Europe/Paris', 'America/New_York'."
+                ) from exc
     else:
         local = now_utc.astimezone()
 
