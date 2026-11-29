@@ -14,6 +14,13 @@ from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
 
+from vanilla.accountant import (
+    accounting_db_path,
+    build_accounting_summary,
+    log_allowance,
+    log_expense,
+    render_accounting_markdown,
+)
 from vanilla.config import VanillaConfig, load_config, vanilla_home
 from vanilla.metrics import metrics_db_path, record_tool_call, summarize_metrics
 from vanilla.observer import add_improvement, ledger_db_path, list_improvements, observe_workflow
@@ -24,13 +31,15 @@ from vanilla.tools.clock import clock_now as now_clock
 from vanilla.tools.librarian import BuiltinLibrarian
 
 INSTRUCTIONS = (
-    "Vanilla Harness MCP Server (Librarian, Coordinator, Researcher). "
+    "Vanilla Harness MCP Server (Librarian, Researcher, Accountant, Coordinator). "
     "Core posture: Be very concise, be brutally honest, if you don't know an answer just say so. "
     "Always use `clock_now`/`clock_diff` for time and durations, and `calculate` for ALL math, "
     "counts, percentages, and token calculations — never estimate in your head. "
     "Use Librarian tools to narrow large repos before reading full files. "
     "Whenever the user asks for research, OR you are unsure about an answer, OR external evidence "
     "will better align with the user's goals, call `research_topic` (or `research_plan` first). "
+    "Use `accounting_report`, `accounting_log_expense`, and `accounting_log_allowance` for budgets, "
+    "GitHub Actions minutes, token costs, and weekly subscription allowances. "
     "Use `improvement_request` when the user asks to improve the harness or workflow."
 )
 
@@ -274,6 +283,51 @@ def build_mcp_server(cfg: VanillaConfig | None = None, home: Path | None = None)
             home=resolved_home,
         )
         return res["brief_markdown"]
+
+    @mcp.tool(
+        description="Get the current monthly accounting report: subscriptions, GitHub Actions minutes, "
+        "token usage, current month spend, monthly budget remaining, projected month-end spend, and weekly allowances."
+    )
+    def accounting_report(month: str | None = None, skip_gh: bool = False) -> str:
+        t0 = time.monotonic()
+        summary = build_accounting_summary(config, month=month, skip_gh=skip_gh, home=resolved_home)
+        _track("accounting_report", month or "current", 1, t0)
+        return render_accounting_markdown(summary)
+
+    @mcp.tool(description="Log a variable or one-off expense (API charges, cloud bill, CI overage, etc.) to the Accountant ledger.")
+    def accounting_log_expense(
+        amount: float,
+        description: str,
+        provider: str = "other",
+        category: str = "other",
+    ) -> str:
+        t0 = time.monotonic()
+        rec = log_expense(
+            amount=amount,
+            description=description,
+            provider=provider,
+            category=category,
+            currency=config.accountant.currency,
+            db_path=accounting_db_path(resolved_home),
+        )
+        _track("accounting_log_expense", description, 1, t0)
+        return json.dumps(rec, indent=2)
+
+    @mcp.tool(description="Record a user-reported weekly subscription allowance reading (e.g. claude 65%).")
+    def accounting_log_allowance(provider: str, used_pct: float, note: str = "") -> str:
+        t0 = time.monotonic()
+        try:
+            rec = log_allowance(
+                provider=provider,
+                used_pct=used_pct,
+                note=note,
+                db_path=accounting_db_path(resolved_home),
+            )
+            _track("accounting_log_allowance", f"{provider}:{used_pct}", 1, t0)
+            return json.dumps(rec, indent=2)
+        except Exception as exc:
+            _track("accounting_log_allowance", provider, 0, t0)
+            return f"accounting_log_allowance error: {exc}"
 
     @mcp.tool(description="Analyze recent light metrics and propose concrete workflow improvements.")
     def workflow_observe(days: int = 14) -> str:

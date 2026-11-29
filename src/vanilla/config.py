@@ -239,6 +239,7 @@ class WeeklyRoutineConfig(BaseModel):
     research_check_tech_stack: bool = True
     research_check_context_windows: bool = True
     research_extra_topics: list[str] = Field(default_factory=list)
+    accountant_enabled: bool = True
     site_check_enabled: bool = True
     site_check_agent: AgentName | None = None
     gate_tolerance: float = 0.01
@@ -292,6 +293,30 @@ class MetricsConfig(BaseModel):
         )
 
 
+class SubscriptionEntry(BaseModel):
+    name: str
+    provider: str = "other"  # claude | gemini | github | cloud | other
+    monthly_cost: float = Field(default=0.0, ge=0.0)
+    weekly_allowance_note: str = ""
+    active: bool = True
+
+
+class AccountantConfig(BaseModel):
+    enabled: bool = True
+    currency: str = "USD"
+    monthly_budget: float = Field(default=100.0, ge=0.0)
+    warn_at_pct: float = Field(default=0.80, ge=0.1, le=1.0)
+    subscriptions: list[SubscriptionEntry] = Field(default_factory=list)
+    github_included_actions_minutes: int = Field(default=2000, ge=0)
+    github_overage_rate_per_min: float = Field(default=0.008, ge=0.0)
+    self_hosted_runners: bool = False
+    api_input_rate_per_1m: dict[str, float] = Field(default_factory=dict)
+    api_output_rate_per_1m: dict[str, float] = Field(default_factory=dict)
+
+    def fixed_monthly_total(self) -> float:
+        return round(sum(s.monthly_cost for s in self.subscriptions if s.active), 2)
+
+
 class ResearcherConfig(BaseModel):
     enabled: bool = True
     default_engine: Literal["google"] = "google"
@@ -322,6 +347,7 @@ class VanillaConfig(BaseModel):
     weekly_routine: WeeklyRoutineConfig = Field(default_factory=WeeklyRoutineConfig)
     tools: ToolsConfig = Field(default_factory=ToolsConfig)
     researcher: ResearcherConfig = Field(default_factory=ResearcherConfig)
+    accountant: AccountantConfig = Field(default_factory=AccountantConfig)
     metrics: MetricsConfig = Field(default_factory=MetricsConfig)
 
     def get_lane(self, name: str) -> LaneConfig | None:

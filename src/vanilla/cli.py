@@ -13,10 +13,17 @@ from rich.panel import Panel
 from rich.table import Table
 
 from vanilla import __version__
+from vanilla.accountant import (
+    build_accounting_summary,
+    log_allowance,
+    log_expense,
+    render_accounting_markdown,
+)
 from vanilla.agents.registry import detect_installed_agents, get_backend
 from vanilla.config import (
     AgentName,
     LaneConfig,
+    SubscriptionEntry,
     load_config,
     save_config,
     vanilla_home,
@@ -44,6 +51,7 @@ from vanilla.routines import (
     render_schedule_instructions,
     run_head_librarian,
     run_site_check,
+    run_weekly_accountant,
     run_weekly_research,
 )
 from vanilla.templates import apply_generated_files, render_queue_template
@@ -58,14 +66,16 @@ app = typer.Typer(
 )
 lanes_app = typer.Typer(help="Manage and run parallel build lanes (add, remove, list, run, watch).")
 coord_app = typer.Typer(help="Interactive Coordinator session & state management.")
-routine_app = typer.Typer(help="Weekly Head Librarian & read-only Coordinator Site Check.")
-mcp_app = typer.Typer(help="Run Vanilla's MCP server (Clock, Calculator, Librarian, Metrics, Improvements).")
+routine_app = typer.Typer(help="4-step weekly routine: Head Librarian -> Researcher -> Accountant -> Site Check.")
+account_app = typer.Typer(help="The Accountant: budgets, subscriptions, Actions minutes, token costs & allowances.")
+mcp_app = typer.Typer(help="Run Vanilla's MCP server (Clock, Calculator, Librarian, Researcher, Accountant, Metrics).")
 tools_app = typer.Typer(help="Direct terminal access to Clock, Calculator, and Librarian.")
 improve_app = typer.Typer(help="User improvement requests and autonomous observer proposals.")
 
 app.add_typer(lanes_app, name="lanes")
 app.add_typer(coord_app, name="coordinator")
 app.add_typer(routine_app, name="routine")
+app.add_typer(account_app, name="account")
 app.add_typer(mcp_app, name="mcp")
 app.add_typer(tools_app, name="tools")
 app.add_typer(improve_app, name="improve")
@@ -550,12 +560,23 @@ def cmd_routine_research(
     console.print(f"[green]Weekly research brief written:[/green] {out}")
 
 
+@routine_app.command("accountant")
+def cmd_routine_accountant(
+    skip_gh: bool = typer.Option(False, "--skip-gh", help="Skip live `gh` Actions query."),
+    month: str | None = typer.Option(None, "--month", help="Target month YYYY-MM (default: current)."),
+) -> None:
+    """Run Step 3 of the weekly routine: Accountant report (budgets, spend, Actions minutes, allowances)."""
+    cfg = load_config()
+    out = run_weekly_accountant(cfg, skip_gh=skip_gh, month=month)
+    console.print(f"[green]Weekly accounting brief written:[/green] {out}")
+
+
 @routine_app.command("site-check")
 def cmd_routine_sc(
     skip_agent: bool = typer.Option(False, "--skip-agent", help="Deterministic site facts only."),
     agent: AgentName | None = typer.Option(None, "--agent", help="Override agent (claude or gemini)."),
 ) -> None:
-    """Run Step 3 of the weekly routine: strictly read-only Coordinator Site Check."""
+    """Run Step 4 of the weekly routine: strictly read-only Coordinator Site Check."""
     cfg = load_config()
     out = run_site_check(cfg, skip_agent=skip_agent, agent_override=agent)
     console.print(f"[green]Executive brief written:[/green] {out}")
@@ -567,7 +588,7 @@ def cmd_routine_weekly(
     skip_network: bool = typer.Option(False, "--skip-network"),
     agent: AgentName | None = typer.Option(None, "--agent"),
 ) -> None:
-    """Run the full 3-step weekly chain: Head Librarian -> Weekly Researcher -> Coordinator Site Check."""
+    """Run the full 4-step weekly chain: Head Librarian -> Researcher -> Accountant -> Coordinator Site Check."""
     cfg = load_config()
     if cfg.weekly_routine.head_librarian_enabled:
         hl = run_head_librarian(cfg, skip_agent=skip_agent, agent_override=agent)
@@ -575,9 +596,12 @@ def cmd_routine_weekly(
     if cfg.weekly_routine.research_enabled:
         wr = run_weekly_research(cfg, skip_network=skip_network)
         console.print(f"[green]Step 2 (Weekly Researcher):[/green] {wr}")
+    if cfg.weekly_routine.accountant_enabled:
+        ac = run_weekly_accountant(cfg, skip_gh=skip_network)
+        console.print(f"[green]Step 3 (Weekly Accountant):[/green] {ac}")
     if cfg.weekly_routine.site_check_enabled:
         sc = run_site_check(cfg, skip_agent=skip_agent, agent_override=agent)
-        console.print(f"[green]Step 3 (Coordinator Site Check):[/green] {sc}")
+        console.print(f"[green]Step 4 (Coordinator Site Check):[/green] {sc}")
 
 
 @routine_app.command("schedule")
@@ -594,6 +618,102 @@ def cmd_routine_schedule() -> None:
             title="[bold cyan]Weekly Routine Schedule[/bold cyan]",
             expand=False,
         )
+    )
+
+
+# ------------------------------------------------------------------ accountant
+
+
+@account_app.command("report")
+def cmd_account_report(
+    month: str | None = typer.Option(None, "--month", help="Target month YYYY-MM (default: current)."),
+    skip_gh: bool = typer.Option(False, "--skip-gh", help="Skip live `gh` Actions lookup."),
+    as_json: bool = typer.Option(False, "--json", help="Print raw JSON summary."),
+) -> None:
+    """Show monthly accounting report: budget, spend, projection, Actions minutes, tokens & allowances."""
+    cfg = load_config()
+    summary = build_accounting_summary(cfg, month=month, skip_gh=skip_gh)
+    if as_json:
+        console.print_json(json.dumps(summary))
+    else:
+        console.print(render_accounting_markdown(summary))
+
+
+@account_app.command("log-expense")
+def cmd_account_log_expense(
+    amount: float = typer.Argument(..., help="Expense amount."),
+    description: str = typer.Argument(..., help="What the expense is for."),
+    provider: str = typer.Option("other", "--provider", "-p"),
+    category: str = typer.Option("other", "--category", "-c", help="subscription|api|ci|cloud|other"),
+) -> None:
+    """Record a variable or one-off expense in the Accountant ledger."""
+    cfg = load_config()
+    rec = log_expense(
+        amount=amount,
+        description=description,
+        provider=provider,
+        category=category,
+        currency=cfg.accountant.currency,
+    )
+    console.print(
+        f"[green]Logged expense #{rec['id']}:[/green] {rec['currency']} {rec['amount']:,.2f} ({rec['description']})"
+    )
+
+
+@account_app.command("log-allowance")
+def cmd_account_log_allowance(
+    provider: str = typer.Argument(..., help="Subscription provider (e.g. claude, gemini)."),
+    used_pct: float = typer.Argument(..., help="Percentage of weekly allowance used (0-100)."),
+    note: str = typer.Option("", "--note", "-n"),
+) -> None:
+    """Record your latest weekly subscription allowance percentage."""
+    try:
+        rec = log_allowance(provider=provider, used_pct=used_pct, note=note)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[green]Recorded allowance:[/green] {rec['provider']} at {rec['used_pct']}%")
+
+
+@account_app.command("add-subscription")
+def cmd_account_add_sub(
+    name: str = typer.Argument(..., help="Subscription name (e.g. 'Claude Max', 'Gemini Pro')."),
+    monthly_cost: float = typer.Argument(..., help="Fixed monthly cost."),
+    provider: str = typer.Option("other", "--provider", "-p"),
+    note: str = typer.Option("", "--note", "-n"),
+) -> None:
+    """Add a recurring monthly subscription to Vanilla's Accountant config."""
+    cfg = load_config()
+    cfg.accountant.subscriptions.append(
+        SubscriptionEntry(
+            name=name,
+            provider=provider,
+            monthly_cost=monthly_cost,
+            weekly_allowance_note=note,
+        )
+    )
+    save_config(cfg)
+    apply_generated_files(cfg)
+    console.print(
+        f"[green]Added subscription '{name}'[/green] ({cfg.accountant.currency} {monthly_cost:,.2f}/mo). "
+        f"Total fixed: {cfg.accountant.currency} {cfg.accountant.fixed_monthly_total():,.2f}/mo."
+    )
+
+
+@account_app.command("set-budget")
+def cmd_account_set_budget(
+    monthly_budget: float = typer.Argument(..., help="Monthly budget limit."),
+    currency: str | None = typer.Option(None, "--currency", help="USD, EUR, GBP, etc."),
+) -> None:
+    """Update the monthly budget target."""
+    cfg = load_config()
+    cfg.accountant.monthly_budget = monthly_budget
+    if currency:
+        cfg.accountant.currency = currency.upper()
+    save_config(cfg)
+    apply_generated_files(cfg)
+    console.print(
+        f"[green]Monthly budget updated:[/green] {cfg.accountant.currency} {cfg.accountant.monthly_budget:,.2f}"
     )
 
 

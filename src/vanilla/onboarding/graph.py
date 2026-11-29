@@ -22,6 +22,7 @@ from rich.table import Table
 
 from vanilla.config import (
     DEFAULT_CORE_INSTRUCTION,
+    AccountantConfig,
     AgentName,
     EnvironmentProfile,
     HardwareProfile,
@@ -30,6 +31,7 @@ from vanilla.config import (
     ProjectConfig,
     ProjectType,
     ResearcherConfig,
+    SubscriptionEntry,
     ToolsConfig,
     UserProfile,
     VanillaConfig,
@@ -48,7 +50,7 @@ from vanilla.onboarding.state import (
     mark_completed,
     validate_all_steps_completed,
 )
-from vanilla.templates import apply_generated_files
+from vanilla.templates import apply_generated_files, render_github_ci_workflow
 from vanilla.tools.librarian import BuiltinLibrarian
 
 
@@ -450,6 +452,72 @@ def build_onboarding_graph(
             "completed_steps": mark_completed(state, step),
         }
 
+    def setup_github_and_cicd_node(state: OnboardingState) -> OnboardingState:
+        step = "setup_github_and_cicd"
+        if step in (state.get("completed_steps") or []):
+            return state
+        assert_prerequisites(state, step)
+        prompter.show_panel("Step 7/12 — GitHub Account & CI/CD Pipeline", STEP_EXPLANATIONS[step])
+
+        import os
+        import subprocess
+
+        proj = ProjectConfig.model_validate(state["project"])
+        gh_logged_in = False
+        gh_account = ""
+        if os.environ.get("VANILLA_SKIP_GH") != "1":
+            try:
+                proc = subprocess.run(
+                    ["gh", "auth", "status"],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                if proc.returncode == 0:
+                    gh_logged_in = True
+                    out = (proc.stdout or "") + (proc.stderr or "")
+                    for ln in out.splitlines():
+                        if "account" in ln.lower():
+                            gh_account = ln.strip()
+                            break
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+        if gh_logged_in:
+            prompter.show_info(f"GitHub CLI is signed in ({gh_account or 'authenticated'}).")
+        else:
+            prompter.show_info(
+                "GitHub CLI is not signed in yet. To set up GitHub in 2 minutes:\n"
+                "  1. Create a free account at https://github.com/signup (if you don't have one)\n"
+                "  2. Run `gh auth login` in your terminal and follow the browser sign-in prompt\n"
+                "  3. Create a repo with `gh repo create <name> --private --source=. --push`"
+            )
+
+        proj_path = Path(proj.path)
+        existing_ci = list((proj_path / ".github" / "workflows").glob("*.y*ml")) if proj_path.is_dir() else []
+        write_ci = False
+        if existing_ci:
+            prompter.show_info(
+                f"Existing CI workflow(s) detected: {', '.join(p.name for p in existing_ci)}."
+            )
+        else:
+            write_ci = prompter.ask_confirm(
+                f"Generate a starter GitHub Actions CI workflow (`.github/workflows/ci.yml`) tailored to `{', '.join(proj.stack) or 'python'}`?",
+                default=False,
+                step=step,
+            )
+
+        return {
+            "github_cicd": {
+                "gh_logged_in": gh_logged_in,
+                "gh_account": gh_account,
+                "existing_workflows": [p.name for p in existing_ci],
+                "write_starter_ci": write_ci,
+            },
+            "current_step": step,
+            "completed_steps": mark_completed(state, step),
+        }
+
     def configure_lanes_node(state: OnboardingState) -> OnboardingState:
         step = "configure_lanes"
         if step in (state.get("completed_steps") or []):
@@ -530,6 +598,87 @@ def build_onboarding_graph(
             "completed_steps": mark_completed(state, step),
         }
 
+    def configure_budget_and_accounting_node(state: OnboardingState) -> OnboardingState:
+        step = "configure_budget_and_accounting"
+        if step in (state.get("completed_steps") or []):
+            return state
+        assert_prerequisites(state, step)
+        prompter.show_panel("Step 9/12 — Budget, Cost Estimate & Accountant", STEP_EXPLANATIONS[step])
+
+        user = UserProfile.model_validate(state["user_profile"])
+        currency = prompter.ask_choice("Billing currency", ["USD", "EUR", "GBP"], default="USD", step=step)
+        budget_raw = prompter.ask_text(f"Monthly AI & CI budget ({currency})", default="150", step=step)
+        try:
+            monthly_budget = max(0.0, float(budget_raw))
+        except ValueError:
+            monthly_budget = 150.0
+
+        subs: list[SubscriptionEntry] = []
+        if AgentName.CLAUDE in user.enabled_agents:
+            c_cost = prompter.ask_text(
+                f"Claude monthly subscription cost ({currency}, 0 if pay-per-token API)", default="100", step=step
+            )
+            try:
+                val = max(0.0, float(c_cost))
+            except ValueError:
+                val = 100.0
+            if val > 0:
+                subs.append(
+                    SubscriptionEntry(
+                        name="Claude Subscription",
+                        provider="claude",
+                        monthly_cost=val,
+                        weekly_allowance_note="Track weekly cap via `vanilla account log-allowance claude <pct>`",
+                    )
+                )
+        if AgentName.GEMINI in user.enabled_agents:
+            g_cost = prompter.ask_text(
+                f"Gemini monthly subscription cost ({currency}, 0 if free tier or API)", default="20", step=step
+            )
+            try:
+                val = max(0.0, float(g_cost))
+            except ValueError:
+                val = 20.0
+            if val > 0:
+                subs.append(
+                    SubscriptionEntry(
+                        name="Gemini Subscription",
+                        provider="gemini",
+                        monthly_cost=val,
+                        weekly_allowance_note="Track weekly cap via `vanilla account log-allowance gemini <pct>`",
+                    )
+                )
+
+        self_hosted = prompter.ask_confirm(
+            "Do you use self-hosted GitHub Actions runners ($0/min billed by GitHub)?",
+            default=False,
+            step=step,
+        )
+        included_min = 0 if self_hosted else 2000
+
+        acct = AccountantConfig(
+            enabled=True,
+            currency=currency,
+            monthly_budget=monthly_budget,
+            subscriptions=subs,
+            github_included_actions_minutes=included_min,
+            self_hosted_runners=self_hosted,
+        )
+        fixed_total = acct.fixed_monthly_total()
+        headroom = round(monthly_budget - fixed_total, 2)
+        prompter.show_info(
+            f"Initial monthly cost estimate:\n"
+            f"  - Fixed subscriptions: {currency} {fixed_total:,.2f}/mo\n"
+            f"  - Monthly budget:      {currency} {monthly_budget:,.2f}/mo\n"
+            f"  - Variable headroom:   {currency} {headroom:,.2f}/mo "
+            f"(CI runners: {'self-hosted $0/min' if self_hosted else f'{included_min:,} free hosted min/mo'})"
+        )
+        return {
+            "accountant": acct.model_dump(mode="json"),
+            "current_step": step,
+            "completed_steps": mark_completed(state, step),
+        }
+
     def configure_weekly_routine_node(state: OnboardingState) -> OnboardingState:
         step = "configure_weekly_routine"
         if step in (state.get("completed_steps") or []):
@@ -569,7 +718,12 @@ def build_onboarding_graph(
                 )
                 extra_topics = [t.strip() for t in raw_topics.split(",") if t.strip()]
             sc_on = prompter.ask_confirm(
-                "Run Step 3 — Read-only Coordinator Site Check (1-page Executive Brief + next week's plan)?",
+                "Run Step 4 — Read-only Coordinator Site Check (1-page Executive Brief + next week's plan)?",
+                default=True,
+                step=step,
+            )
+            acct_on = prompter.ask_confirm(
+                "Run Step 3 — Weekly Accountant (monthly budget vs spend, Actions minutes, token usage & allowances)?",
                 default=True,
                 step=step,
             )
@@ -582,6 +736,7 @@ def build_onboarding_graph(
                 head_librarian_agent=user.primary_agent,
                 research_enabled=res_on,
                 research_extra_topics=extra_topics,
+                accountant_enabled=acct_on,
                 site_check_enabled=sc_on,
                 site_check_agent=user.primary_agent,
             )
@@ -686,6 +841,7 @@ def build_onboarding_graph(
             weekly_routine=WeeklyRoutineConfig.model_validate(state["weekly_routine"]),
             tools=ToolsConfig.model_validate(state["tools"]),
             researcher=ResearcherConfig.model_validate(state.get("researcher") or {}),
+            accountant=AccountantConfig.model_validate(state.get("accountant") or {}),
             metrics=MetricsConfig.model_validate(state["metrics"]),
         )
 
@@ -693,9 +849,10 @@ def build_onboarding_graph(
             f"Primary CLI: {cfg.user.primary_agent.value} (enabled: {', '.join(a.value for a in cfg.user.enabled_agents)}, auto-failover: {'ON' if cfg.user.auto_failover else 'OFF'})",
             f"Project: {cfg.project.name} ({cfg.project.project_type.value}) at {cfg.project.path}",
             f"Lanes ({len(cfg.lanes)}): {', '.join(ln.name for ln in cfg.lanes) or 'none'}",
-            f"Weekly routine: {'ON (' + cfg.weekly_routine.day_of_week + f' {cfg.weekly_routine.hour:02d}:{cfg.weekly_routine.minute:02d})' if cfg.weekly_routine.enabled else 'OFF'}",
-            f"Three pillars: Librarian ({cfg.tools.librarian_mode}), Coordinator, Researcher ({'ON: ' + cfg.researcher.profession if cfg.researcher.enabled else 'OFF'})",
-            f"Tools: clock={cfg.tools.clock_enabled}, calculator={cfg.tools.calculator_enabled} | Light metrics: {'ON' if cfg.metrics.enabled else 'OFF'}",
+            f"Budget & Accountant: {cfg.accountant.currency} {cfg.accountant.monthly_budget:,.2f}/mo (fixed subs: {cfg.accountant.currency} {cfg.accountant.fixed_monthly_total():,.2f}/mo)",
+            f"Weekly 4-step routine: {'ON (' + cfg.weekly_routine.day_of_week + f' {cfg.weekly_routine.hour:02d}:{cfg.weekly_routine.minute:02d})' if cfg.weekly_routine.enabled else 'OFF'}",
+            f"Four pillars: Librarian ({cfg.tools.librarian_mode}), Researcher ({'ON: ' + cfg.researcher.profession if cfg.researcher.enabled else 'OFF'}), Accountant, Coordinator",
+            f"Tools: clock={cfg.tools.clock_enabled}, calculator={cfg.tools.calculator_enabled} | FP/DDD={cfg.tools.enforce_moderate_fp_ddd}",
             f'Core instruction: "{cfg.tools.core_instruction}"',
         ]
         prompter.show_info("\n".join(summary))
@@ -710,6 +867,17 @@ def build_onboarding_graph(
 
         saved_cfg = save_config(cfg, home=resolved_home)
         generated = apply_generated_files(cfg, home=resolved_home)
+
+        # Write starter CI workflow directly into the project only if explicitly approved in Step 7
+        if (state.get("github_cicd") or {}).get("write_starter_ci") and cfg.project:
+            wf = Path(cfg.project.path) / ".github" / "workflows" / "ci.yml"
+            wf.parent.mkdir(parents=True, exist_ok=True)
+            if not wf.exists():
+                wf.write_text(
+                    render_github_ci_workflow(cfg.project.stack, cfg.project.default_branch),
+                    encoding="utf-8",
+                )
+                generated.append(wf)
 
         # Build initial built-in Librarian index if enabled and project path exists
         if cfg.tools.librarian_mode == "builtin" and cfg.project and Path(cfg.project.path).is_dir():
@@ -743,7 +911,9 @@ def build_onboarding_graph(
     graph.add_node("discover_objectives", discover_objectives_node)
     graph.add_node("provision_software", provision_software_node)
     graph.add_node("discover_project", discover_project_node)
+    graph.add_node("setup_github_and_cicd", setup_github_and_cicd_node)
     graph.add_node("configure_lanes", configure_lanes_node)
+    graph.add_node("configure_budget_and_accounting", configure_budget_and_accounting_node)
     graph.add_node("configure_weekly_routine", configure_weekly_routine_node)
     graph.add_node("configure_tools_and_rules", configure_tools_and_rules_node)
     graph.add_node("review_and_apply", review_and_apply_node)
@@ -758,8 +928,10 @@ def build_onboarding_graph(
     graph.add_edge("discover_hardware", "discover_objectives")
     graph.add_edge("discover_objectives", "provision_software")
     graph.add_edge("provision_software", "discover_project")
-    graph.add_edge("discover_project", "configure_lanes")
-    graph.add_edge("configure_lanes", "configure_weekly_routine")
+    graph.add_edge("discover_project", "setup_github_and_cicd")
+    graph.add_edge("setup_github_and_cicd", "configure_lanes")
+    graph.add_edge("configure_lanes", "configure_budget_and_accounting")
+    graph.add_edge("configure_budget_and_accounting", "configure_weekly_routine")
     graph.add_edge("configure_weekly_routine", "configure_tools_and_rules")
     graph.add_edge("configure_tools_and_rules", "review_and_apply")
     graph.add_edge("review_and_apply", END)

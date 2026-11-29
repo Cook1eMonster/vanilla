@@ -20,6 +20,7 @@ src/vanilla/
 │   └── librarian.py      Zero-GPU SQLite FTS5 + regex symbol outline + git co-change index
 ├── mcp_server.py         FastMCP server (stdio & streamable-http) exposing Clock, Calculator, Librarian, Researcher, Metrics & Improvements
 ├── researcher.py         Plain-Python strategy-first Researcher (Google default + PubMed/arXiv/GitHub/StackOverflow/YouTube, bounded 1-3 rounds)
+├── accountant.py         Monthly budget, subscriptions, GitHub Actions minutes, token costs, weekly allowances & end-of-month projection
 ├── onboarding/
 │   ├── state.py          OnboardingState TypedDict & strict prerequisite invariant guards
 │   ├── explainer.py      Plain-language step guides & optional Claude/Gemini Q&A

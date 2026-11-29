@@ -11,7 +11,9 @@ ONBOARDING_STEPS: tuple[str, ...] = (
     "discover_objectives",
     "provision_software",
     "discover_project",
+    "setup_github_and_cicd",
     "configure_lanes",
+    "configure_budget_and_accounting",
     "configure_weekly_routine",
     "configure_tools_and_rules",
     "review_and_apply",
@@ -28,7 +30,9 @@ class OnboardingState(TypedDict, total=False):
     install_plan: dict[str, Any]
     project: dict[str, Any]
     repo_inspection: dict[str, Any]
+    github_cicd: dict[str, Any]
     lanes: list[dict[str, Any]]
+    accountant: dict[str, Any]
     weekly_routine: dict[str, Any]
     tools: dict[str, Any]
     researcher: dict[str, Any]

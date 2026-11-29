@@ -14,6 +14,7 @@ from typing import Any
 
 import psutil
 
+from vanilla.accountant import build_accounting_summary, render_accounting_markdown
 from vanilla.agents.base import AgentRunRequest, RunMode
 from vanilla.agents.registry import get_backend
 from vanilla.config import AgentName, VanillaConfig, vanilla_home
@@ -495,6 +496,33 @@ def run_weekly_research(
     return dated_copy
 
 
+def run_weekly_accountant(
+    cfg: VanillaConfig,
+    *,
+    skip_gh: bool = False,
+    month: str | None = None,
+    home: Path | None = None,
+) -> Path:
+    """Step 3 of the weekly routine (right after Researcher, before Coordinator Site Check).
+
+    Produces a deterministic monthly accounting brief covering subscriptions, weekly
+    allowances, GitHub Actions minutes, AI token usage, budget vs spend, and month-end estimate.
+    """
+    resolved_home = home or vanilla_home()
+    date_str = datetime.now(UTC).strftime("%Y-%m-%d")
+    rep_dir = reports_dir(resolved_home) / date_str
+    rep_dir.mkdir(parents=True, exist_ok=True)
+
+    summary = build_accounting_summary(cfg, month=month, skip_gh=skip_gh, home=resolved_home)
+    md = render_accounting_markdown(summary)
+
+    out_file = rep_dir / "weekly-accounting.md"
+    out_file.write_text(md, encoding="utf-8")
+    dated_copy = reports_dir(resolved_home) / f"weekly-accounting-brief-{date_str}.md"
+    shutil.copyfile(out_file, dated_copy)
+    return dated_copy
+
+
 def run_site_check(
     cfg: VanillaConfig,
     *,
@@ -521,13 +549,18 @@ def run_site_check(
             if (rep_dir / "weekly-research.md").exists()
             else ""
         )
+        acct_note = (
+            f" Also read `{rep_dir / 'weekly-accounting.md'}` (monthly budget, current spend, estimated month-end, GitHub Actions minutes, and weekly allowances)."
+            if (rep_dir / "weekly-accounting.md").exists()
+            else ""
+        )
         prompt = (
             f"{cfg.tools.core_instruction}\n"
-            f"You are the read-only Director of Operations. Read `{facts_file}`.{research_note}\n"
+            f"You are the read-only Director of Operations. Read `{facts_file}`.{research_note}{acct_note}\n"
             "Check next week's plans against moderate FP & pragmatic DDD principles and carve lane jobs "
             f"to stay within {int(cfg.metrics.context_target_low*100)}%-{int(cfg.metrics.context_target_high*100)}% of each model's context window.\n"
             "Write a 1-page Executive Brief to `executive-brief.md` with three sections ONLY:\n"
-            "  1. Job-Site Vitals (including security alerts & verified model context windows)\n"
+            "  1. Job-Site Vitals (including security alerts, budget/spend status & verified model context windows)\n"
             "  2. Proposed Next-Week Plan\n"
             "  3. Executive Decisions (3 to 5 yes/no or A/B choices with your recommendation)\n"
             "Do not edit any project files or run destructive commands."

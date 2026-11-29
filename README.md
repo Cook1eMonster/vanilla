@@ -1,21 +1,22 @@
 # Vanilla
 
-**A personal AI factory harness for Claude Code and Gemini CLI — built around three pillars: the Librarian, the Coordinator, and the Researcher.**
+**A personal AI factory harness for Claude Code and Gemini CLI — built around four pillars: the Librarian, the Researcher, the Accountant, and the Coordinator.**
 
 Vanilla wraps your terminal AI coding agents (`claude`, `gemini`, or both) with a structured, observable engineering workflow:
 
-- **Three Pillars**
+- **Four Pillars**
   - **The Librarian** — local zero-GPU SQLite FTS5 + symbol outline + git co-change search (plus optional external GPU `librarian-mcp` support) so models narrow big repos cleanly.
-  - **The Coordinator** — interactive session with a compact `<=100`-line clock-stamped state file, task sizing, collision checks, and weekly read-only Site Checks.
   - **The Researcher** — employed whenever you ask, when an agent is unsure, or when external evidence better aligns with your goals. Plans a search strategy first, searches Google by default + authoritative public portals (GitHub/Stack Overflow/YouTube for software, PubMed/arXiv for science & medicine, primary portals for law/finance/engineering), eyeballs results, retries if weak without going too far (bounded 1–3 rounds), and returns a concise cited brief.
+  - **The Accountant** — tracks GitHub Actions minutes (hosted vs self-hosted), measured AI token usage, weekly subscription allowances (Claude & Gemini), fixed subscriptions, monthly budget, current month's spend, and projected month-end expenses.
+  - **The Coordinator** — interactive session with a compact `<=100`-line clock-stamped state file, task sizing (20%–40% context window target), collision checks, and weekly read-only Executive Briefs.
 - **Instant Claude ↔ Gemini Switching & Allowance Failover** — switch primary CLI or any lane anytime (`vanilla switch gemini` / `vanilla switch claude`), with optional automatic failover in build lanes when one provider runs out of allowance.
-- **10-Step Non-Skippable LangGraph Onboarding + Hardware-Matched Provisioning** — discovers your OS/environment, full machine hardware (CPU, GPU/CUDA driver, RAM, disk), plans and optionally installs the most reliable versions of missing software that fit your hardware (`vanilla setup`), discovers your objectives and project type (`greenfield`, `brownfield`, `growth`, `mature`, `maintenance`), explains how every part works, and persists progress in SQLite so no step can ever be skipped.
+- **12-Step Non-Skippable LangGraph Onboarding + Plain-Language Concept Guide** — explains unfamiliar concepts on demand (`? what is ci/cd`), discovers OS/environment and full hardware, installs hardware-matched reliable software, assists with GitHub account & starter CI/CD setup, estimates initial monthly costs & sets your budget, configures lanes & the 4-step weekly routine, and persists progress in SQLite so no step can ever be skipped.
 - **Clock & Calculator MCP Tools** — gives the model exact host time (`clock_now`, `clock_diff`) and a safe AST deterministic calculator (`calculate`) so it never guesses durations, counts, percentages, or token math.
 - **Built-in Honesty & Conciseness Posture** — every generated `CLAUDE.md` and `GEMINI.md` enforces:
   > *"Be very concise, be brutally honest, if you don't know an answer just say so."*
 - **Dynamic Build Lanes** — add, remove, list, run, and watch parallel build lanes (`STOP-CHAIN`, `CHAIN-STOP:`, `HOLD`, retry & rate-limit backoff) across Linux, macOS, WSL, and Windows.
 - **Moderate FP & Pragmatic DDD Principles** — enforces domain-named modules, thin routes, one shared rule checker, and small pure functions for calculations/rules without heavy ceremony.
-- **3-Step Weekly Routine (plain Python cron — no extra orchestration overhead)** — (1) **Head Librarian** (written-knowledge housekeeping, never edits app code) → (2) **Weekly Researcher** (Dependabot-style vulnerability scan, tech-stack updates, **AI model context-window check with 20%–40% lane sizing budgets**, and optional custom topics) → (3) **Read-Only Coordinator Site Check** (1-page Executive Brief + next week's assembly-lane plan).
+- **4-Step Weekly Routine (plain Python cron — no extra orchestration overhead)** — (1) **Head Librarian** → (2) **Weekly Researcher** (CVEs/Dependabot, tech-stack updates, **AI model context-window check with 20%–40% lane sizing budgets**) → (3) **Weekly Accountant** (monthly budget, spend, Actions minutes, tokens & weekly allowances) → (4) **Read-Only Coordinator Site Check** (1-page Executive Brief + next week's assembly-lane plan).
 - **Light Metrics, Workflow Observer & Improvement Requests** — collects lightweight metrics over time, surfaces evidence-backed improvement proposals, and tracks your own improvement requests.
 
 ---
@@ -86,9 +87,17 @@ vanilla lanes watch [--once]
 vanilla coordinator start [--agent claude|gemini] [--remote-control]
 vanilla coordinator save-state .coordinator-state/coordinator-state.md
 
-# Weekly 3-step routine & OS scheduling
+# The Accountant (budgets, spend, GitHub Actions minutes, weekly allowances)
+vanilla account report [--month YYYY-MM]
+vanilla account set-budget 150 --currency EUR
+vanilla account add-subscription "Claude Max" 100 --provider claude
+vanilla account log-expense 14.50 "Staging DB" --provider gcp --category cloud
+vanilla account log-allowance claude 60 --note "mid-week check"
+
+# Weekly 4-step routine & OS scheduling
 vanilla routine head-librarian [--skip-agent]
 vanilla routine research [--skip-network]
+vanilla routine accountant [--skip-gh]
 vanilla routine site-check [--skip-agent]
 vanilla routine weekly [--skip-agent] [--skip-network]
 vanilla routine schedule
