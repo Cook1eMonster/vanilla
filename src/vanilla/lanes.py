@@ -16,11 +16,21 @@ from typing import Any
 
 import psutil
 
-from vanilla.agents.base import AgentRunRequest, RunMode
+from vanilla.agents.base import STOP_INSTRUCTION, AgentRunRequest, RunMode
 from vanilla.agents.registry import get_backend
 from vanilla.config import AgentName, LaneConfig, VanillaConfig, vanilla_home
+from vanilla.credentials import agent_git_env
+from vanilla.messages import tagged
 from vanilla.metrics import metrics_db_path, record_run
 from vanilla.resource_monitor import evaluate_throttle, sample_system_resources
+from vanilla.safety import (
+    LANE_ENV_VAR,
+    ensure_lane_push_guard,
+    files_changed_since,
+    match_gated_paths,
+    snapshot_branch_heads,
+)
+from vanilla.tools.external_librarian import external_librarian_for
 from vanilla.tools.librarian import BuiltinLibrarian
 
 QUEUE_LINE_RE = re.compile(
@@ -277,7 +287,12 @@ def run_lane(
             _git(folder, "pull", "--quiet", "--ff-only")
 
         # Best-effort Librarian refresh before starting the next item (skipped when throttled to yield GPU/CPU)
-        if allow_librarian_refresh and cfg.tools.librarian_mode == "builtin" and cfg.project and not dry_run:
+        if allow_librarian_refresh and cfg.tools.keeps_builtin_index and cfg.project and not dry_run:
+            # The GPU Librarian, when in use, re-indexes what the pull changed. Never blocks the lane:
+            # a server that is down or does not serve this project simply answers None.
+            external = external_librarian_for(cfg)
+            if external is not None:
+                external.call("refresh_index", {})
             try:
                 lib = BuiltinLibrarian(
                     Path(cfg.project.path),
@@ -348,13 +363,13 @@ def run_lane(
         prompt = (
             f"{cfg.tools.core_instruction}\n"
             f"You are running one unattended step in Vanilla build lane '{lane.name}' on branch '{base_branch}'.\n"
-            f"Queue file: {lane.queue_file}. Item: {nxt.item_id} ({nxt.kind}).\n"
-            f"Task: {nxt.description}\n"
+            f"Queue file: {lane.queue_file}. Item: {nxt.item_id} ({nxt.kind}). The task is in the <task> block.\n"
+            f"{tagged('task', nxt.description)}\n"
             "Do ONLY this item. Never modify another lane's folder or queue. "
             "Use the clock and calculator MCP tools for any time or math. "
             f"{openspec_note}{web_note}{pr_gate}{extra_note}"
             "If you are unsure about an external library, API, or fact, use the Researcher (`research_topic`) instead of guessing. "
-            "If you need a human decision, stop immediately and end your final line with: CHAIN-STOP: <question>"
+            f"{STOP_INSTRUCTION}"
         )
 
         ts_tag = datetime.now(UTC).strftime("%Y%m%d-%H%M")
@@ -374,6 +389,10 @@ def run_lane(
             env_overrides={
                 "PYTEST_WORKERS": str(effective_workers),
                 "VANILLA_LOW_PRIORITY": "1" if low_priority else "0",
+                # Marks this process as a lane so the pre-push guard applies to it (and only to it).
+                LANE_ENV_VAR: lane.name,
+                # Scoped agent identity, when the owner has stored one (`vanilla delivery token`).
+                **agent_git_env(resolved_home),
             },
             log_file=log_path,
         )
@@ -382,8 +401,24 @@ def run_lane(
             log_fn(f"[dry-run] Would execute: {' '.join(backend.build_command(req))}")
             return 0
 
+        if ensure_lane_push_guard(folder) == "foreign":
+            log_fn(
+                f"Lane '{lane.name}': a non-Vanilla pre-push hook exists in {folder}, so the lane push guard "
+                "was not installed. Gated paths are still checked after each item."
+            )
+        gated_patterns = list(cfg.project.owner_gated_paths) if cfg.project else []
+        heads_before = snapshot_branch_heads(folder)
+        _rc_head, head_before = _git(folder, "rev-parse", "HEAD")
+
         res = backend.run(req)
+
+        gated_touched = match_gated_paths(
+            files_changed_since(folder, heads_before, head_before if _rc_head == 0 else ""),
+            gated_patterns,
+        )
         status = "success" if res.ok else ("stopped" if res.stop_question else "failed")
+        if gated_touched:
+            status = "stopped"
         if cfg.metrics.enabled:
             record_run(
                 lane=lane.name,
@@ -396,10 +431,19 @@ def run_lane(
                 attempts=attempts,
                 status=status,
                 rate_limited=res.rate_limited,
-                stop_reason=res.stop_question or "",
+                stop_reason="gated-path" if gated_touched else (res.stop_question or ""),
                 context_window=cfg.metrics.context_window_tokens,
                 db_path=metrics_db_path(resolved_home),
             )
+
+        if gated_touched:
+            log_fn(
+                f"GATED-PATH STOP: item '{nxt.item_id}' changed owner-gated file(s): "
+                f"{', '.join(gated_touched)}. These need your approval — review the change, then push it "
+                "yourself or undo it. The lane is paused."
+            )
+            exit_code = 2
+            break
 
         if not res.ok:
             if res.rate_limited and not failed_over_on_item:

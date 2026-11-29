@@ -145,7 +145,7 @@ def render_agent_instructions(cfg: VanillaConfig, agent: AgentName) -> str:
             )
         lines.append(
             "- Never modify another lane's folder or queue file. If blocked and needing a human "
-            "decision, end your output with a line starting with `CHAIN-STOP: <question>`."
+            "decision, stop and end your output with `<chain_stop>your question</chain_stop>`."
         )
 
     lines += [
@@ -191,6 +191,23 @@ def render_queue_template(lane: LaneConfig, base_branch: str) -> str:
     )
 
 
+# Third-party actions pinned to an exact commit, so a moved tag cannot change what CI runs.
+# Dependabot's `github-actions` ecosystem (see `ops.render_dependabot_yml`) bumps both the hash and the
+# trailing version comment.
+PINNED_ACTIONS: dict[str, tuple[str, str]] = {
+    "actions/checkout": ("11d5960a326750d5838078e36cf38b85af677262", "v4.4.0"),
+    "actions/setup-node": ("49933ea5288caeca8642d1e84afbd3f7d6820020", "v4.4.0"),
+    "astral-sh/setup-uv": ("d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86", "v5.4.2"),
+}
+CI_JOB_TIMEOUT_MINUTES = 15
+
+
+def pinned_action(name: str) -> str:
+    """Return `owner/repo@<commit> # vX.Y.Z` for a pinned action."""
+    sha, version = PINNED_ACTIONS[name]
+    return f"{name}@{sha} # {version}"
+
+
 def render_github_ci_workflow(
     stack: list[str],
     default_branch: str = "main",
@@ -230,9 +247,10 @@ def render_github_ci_workflow(
         jobs.append(
             "  python-checks:\n"
             f"    runs-on: {runs_on}\n"
+            f"    timeout-minutes: {CI_JOB_TIMEOUT_MINUTES}\n"
             "    steps:\n"
-            "      - uses: actions/checkout@v4\n"
-            "      - uses: astral-sh/setup-uv@v5\n"
+            f"      - uses: {pinned_action('actions/checkout')}\n"
+            f"      - uses: {pinned_action('astral-sh/setup-uv')}\n"
             "      - run: uv sync\n"
             "      - run: uv run ruff check .\n"
             "      - run: uv run pytest -q\n"
@@ -241,9 +259,10 @@ def render_github_ci_workflow(
         jobs.append(
             "  node-checks:\n"
             f"    runs-on: {runs_on}\n"
+            f"    timeout-minutes: {CI_JOB_TIMEOUT_MINUTES}\n"
             "    steps:\n"
-            "      - uses: actions/checkout@v4\n"
-            "      - uses: actions/setup-node@v4\n"
+            f"      - uses: {pinned_action('actions/checkout')}\n"
+            f"      - uses: {pinned_action('actions/setup-node')}\n"
             "        with:\n"
             "          node-version: '22'\n"
             "          cache: 'npm'\n"
@@ -260,6 +279,9 @@ def render_github_ci_workflow(
         "  pull_request:\n"
         f"    branches: [{default_branch}]\n"
         f"{dispatch_block}\n"
+        "# Least privilege: checks only need to read the code.\n"
+        "permissions:\n"
+        "  contents: read\n\n"
         "concurrency:\n"
         "  group: ci-${{ github.ref }}\n"
         "  cancel-in-progress: true\n\n"

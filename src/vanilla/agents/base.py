@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from vanilla.config import AgentName
+from vanilla.messages import extract_blocks, one_line, unclosed_tail
 
 RATE_LIMIT_RE = re.compile(
     r"usage limit|rate limit|too many requests|resource_exhausted|quota exceeded|\b429\b",
@@ -61,9 +62,39 @@ class AgentRunResult:
         return self.returncode == 0 and not self.timed_out
 
 
+STOP_TAG = "chain_stop"
+MAX_STOP_QUESTION_CHARS = 600
+STOP_INSTRUCTION = (
+    "If you need a human decision, stop immediately and end your reply with "
+    f"<{STOP_TAG}>your question</{STOP_TAG}>."
+)
+CUT_OFF_STOP = "The agent asked for a decision, but its question was empty or cut off. Read the log before continuing."
+# The example text from STOP_INSTRUCTION: an agent quoting its own instructions is not asking anything.
+_STOP_PLACEHOLDERS = {"your question", "<question>", "question"}
+
+
 def extract_chain_stop(text: str) -> str | None:
-    matches = CHAIN_STOP_RE.findall(text or "")
-    return matches[-1].strip() if matches else None
+    """The question an agent stopped to ask, or None when it did not stop.
+
+    The agent writes `<chain_stop>question</chain_stop>`. The older `CHAIN-STOP: question` line
+    is still understood. When the tag is present but empty or cut off, the answer is still
+    "stopped": pausing for a person is the safe reading of a malformed request for one.
+    """
+    blocks = extract_blocks(text or "", STOP_TAG)
+    real = [b for b in blocks if b.body.strip().lower() not in _STOP_PLACEHOLDERS]
+    for block in reversed(real):
+        if block.body.strip():
+            return one_line(block.body, MAX_STOP_QUESTION_CHARS)
+    if real:
+        return CUT_OFF_STOP  # the tag is there, with nothing inside it
+
+    tail = unclosed_tail(text or "", STOP_TAG)
+    if tail is not None:
+        return one_line(tail, MAX_STOP_QUESTION_CHARS) or CUT_OFF_STOP
+
+    legacy = [m.strip() for m in CHAIN_STOP_RE.findall(text or "")]
+    legacy = [m for m in legacy if m.lower() not in _STOP_PLACEHOLDERS]
+    return one_line(legacy[-1], MAX_STOP_QUESTION_CHARS) if legacy else None
 
 
 def detect_rate_limit(text: str) -> bool:

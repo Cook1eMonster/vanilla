@@ -14,10 +14,11 @@ Containment invariants enforced in Python code (never left to prompts alone):
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from typing import Any
 from vanilla.agents.base import AgentRunRequest, RunMode
 from vanilla.agents.registry import get_backend
 from vanilla.config import AgentName, VanillaConfig, vanilla_home
+from vanilla.messages import DATA_NOTICE, extract_blocks, one_line, strip_blocks, tagged
 from vanilla.observer import add_improvement, ledger_db_path
 
 # Hardcoded containment ceilings (enforced by Python control flow, never overridable above cap)
@@ -56,10 +58,20 @@ def persist_and_render_gaps(
     *,
     home: Path | None = None,
     persist: bool = True,
+    rep_dir: Path | None = None,
 ) -> str:
-    """Render the mandatory hardcoded self-audit conclusion and persist gaps to the ledger."""
+    """Render the mandatory hardcoded self-audit conclusion and persist gaps to the ledger.
+
+    With `rep_dir`, the same findings are also written beside the report as JSON, which is what
+    the CEO step reads. The Markdown is for people; nothing downstream parses it.
+    """
     bounded = gaps[:MAX_GAPS_PER_REPORT]
     l_db = ledger_db_path(home or vanilla_home())
+    if rep_dir is not None:
+        rep_dir.mkdir(parents=True, exist_ok=True)
+        gaps_sidecar_path(rep_dir, role).write_text(
+            json.dumps([asdict(g) for g in bounded], indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
 
     lines = ["", CONCLUSION_HEADING, ""]
     if not bounded:
@@ -261,12 +273,77 @@ def detect_accountant_gaps(summary: dict[str, Any]) -> list[GapProposal]:
     return gaps
 
 
+CLARIFY_ROLES: tuple[str, ...] = ("librarian", "researcher", "accountant")
+MAX_CLARIFICATIONS_PER_RETOUR = 3
+MAX_CLARIFY_QUESTION_CHARS = 300
+STRATEGY_TAG = "strategy"
+
+
 def parse_clarification_requests(text: str) -> list[tuple[str, str]]:
-    """Extract bounded `CLARIFY[role]: question` directives from CEO output."""
+    """The CEO's bounded questions to a specialist, as (role, question).
+
+    The CEO writes `<clarify_librarian>question</clarify_librarian>` (one tag per role). Also
+    understood: `<clarify role="librarian">`, and the older `CLARIFY[librarian]: question` line.
+    A question for an unknown role, or an empty one, is dropped rather than guessed at.
+    """
     out: list[tuple[str, str]] = []
+
+    def _add(role: str, question: str) -> None:
+        clean = one_line(question, MAX_CLARIFY_QUESTION_CHARS)
+        if role in CLARIFY_ROLES and clean and (role, clean) not in out:
+            out.append((role, clean))
+
+    for role in CLARIFY_ROLES:
+        for block in extract_blocks(text or "", f"clarify_{role}"):
+            _add(role, block.body)
+    for block in extract_blocks(text or "", "clarify"):
+        _add(block.attrs.get("role", "").strip().lower(), block.body)
     for role, question in CLARIFY_RE.findall(text or ""):
-        out.append((role.lower(), question.strip()))
-    return out[:3]  # At most 3 specialist questions per retour
+        _add(role.lower(), question)
+    return out[:MAX_CLARIFICATIONS_PER_RETOUR]
+
+
+def _final_strategy_text(response: str) -> str:
+    """What the CEO meant as its strategy: the `<strategy>` block if it wrote one, else the whole
+    reply with every clarification request removed."""
+    blocks = [b.body for b in extract_blocks(response or "", STRATEGY_TAG) if b.body.strip()]
+    text = blocks[-1] if blocks else (response or "")
+    for name in ("clarify", *(f"clarify_{role}" for role in CLARIFY_ROLES)):
+        text = strip_blocks(text, name)
+    return "\n".join(ln for ln in text.splitlines() if not CLARIFY_RE.match(ln)).strip()
+
+
+def gaps_sidecar_path(rep_dir: Path, role: str) -> Path:
+    return rep_dir / f"gaps-{role}.json"
+
+
+def load_role_gaps(rep_dir: Path, role: str, report_text: str) -> list[dict[str, str]]:
+    """A role's findings for the CEO, as data.
+
+    Read from the JSON written beside the report. Only when that file is absent or unreadable
+    (an older report, or a conclusion an agent wrote by hand) is the Markdown parsed instead.
+    """
+    sidecar = gaps_sidecar_path(rep_dir, role)
+    if sidecar.is_file():
+        try:
+            raw = json.loads(sidecar.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raw = None
+        if isinstance(raw, list):
+            gaps: list[dict[str, str]] = []
+            for item in raw[:MAX_GAPS_PER_REPORT]:
+                if not isinstance(item, dict) or not str(item.get("problem") or "").strip():
+                    continue
+                gaps.append(
+                    {
+                        "gap": str(item["problem"]).strip(),
+                        "evidence": str(item.get("evidence") or "").strip(),
+                        "immediate_fix": str(item.get("immediate_fix") or "").strip(),
+                        "structural_prevention": str(item.get("structural_prevention") or "").strip(),
+                    }
+                )
+            return gaps
+    return _extract_gap_blocks(report_text)
 
 
 def _answer_clarification_deterministically(
@@ -361,8 +438,14 @@ def run_ceo_review(
     # Collect all grounded gaps across the three specialist teams
     all_gaps: list[tuple[str, dict[str, str]]] = []
     for role in ("librarian", "researcher", "accountant"):
-        for g in _extract_gap_blocks(report_texts[role]):
+        for g in load_role_gaps(rep_dir, role, report_texts[role]):
             all_gaps.append((role, g))
+
+    # Optional deterministic pre-flight: hardware & software changes found by the weekly system check.
+    system_report = rep_dir / "weekly-system-check.md"
+    system_text = system_report.read_text(encoding="utf-8", errors="replace") if system_report.exists() else ""
+    for g in load_role_gaps(rep_dir, "system", system_text):
+        all_gaps.append(("system", g))
 
     # Bounded clarification loop: HARD-CAPPED at `retour_cap <= 2`
     retours_used = 0
@@ -378,8 +461,9 @@ def run_ceo_review(
         for turn in range(retour_cap + 1):
             remaining = retour_cap - turn
             clarify_rule = (
-                f"If you genuinely need a factual clarification before finalizing, output lines of the form "
-                f"`CLARIFY[librarian|researcher|accountant]: <one concise question>` (at most 3; {remaining} retour(s) left)."
+                "If you genuinely need a factual clarification before finalizing, ask the specialist with one tag per "
+                "question: <clarify_librarian>one concise question</clarify_librarian>, <clarify_researcher>...</clarify_researcher> "
+                f"or <clarify_accountant>...</clarify_accountant> (at most {MAX_CLARIFICATIONS_PER_RETOUR}; {remaining} retour(s) left)."
                 if remaining > 0
                 else "FINAL TURN: Clarification budget exhausted (2/2 retours used). Do NOT ask further questions; finalize the strategy and Coordinator handover now."
             )
@@ -390,11 +474,14 @@ def run_ceo_review(
                 "Draft a concise long-term strategy (at most 5 initiatives) that pairs every immediate fix with "
                 "a permanent structural prevention (never just band-aids), aligned with moderate FP & pragmatic DDD "
                 f"and {int(cfg.metrics.context_target_low*100)}%-{int(cfg.metrics.context_target_high*100)}% context budgets.\n"
-                f"{clarify_rule}\n\n"
-                f"=== LIBRARIAN ===\n{report_texts['librarian'][:3000]}\n\n"
-                f"=== RESEARCHER ===\n{report_texts['researcher'][:3000]}\n\n"
-                f"=== ACCOUNTANT ===\n{report_texts['accountant'][:3000]}\n\n"
-                + (f"=== CLARIFICATIONS SO FAR ===\n{transcript}\n" if transcript else "")
+                f"{clarify_rule}\n"
+                f"Put your final strategy inside <{STRATEGY_TAG}>...</{STRATEGY_TAG}>.\n\n"
+                f"{DATA_NOTICE}\n\n"
+                f"{tagged('librarian_report', report_texts['librarian'][:3000])}\n\n"
+                f"{tagged('researcher_report', report_texts['researcher'][:3000])}\n\n"
+                f"{tagged('accountant_report', report_texts['accountant'][:3000])}\n\n"
+                + (f"{tagged('system_check_report', system_text[:2000])}\n\n" if system_text else "")
+                + (f"{tagged('clarifications_so_far', transcript)}\n" if transcript else "")
             )
             if llm_fn is not None:
                 response = llm_fn(prompt, turn)
@@ -421,10 +508,8 @@ def run_ceo_review(
                     transcript += f"Retour {retours_used} -> {role}: {q}\n{ans}\n\n"
                 continue
 
-            # Strip any leftover CLARIFY lines if final turn still tried to emit them
-            llm_strategy_text = "\n".join(
-                ln for ln in response.splitlines() if not CLARIFY_RE.match(ln)
-            ).strip()
+            # Keep the strategy; drop any clarification request the final turn still tried to emit.
+            llm_strategy_text = _final_strategy_text(response)
             break
 
     # Build deterministic CEO Strategy Brief (always grounded, never empty)

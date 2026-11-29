@@ -25,7 +25,9 @@ from vanilla.config import (
     AgentName,
     ExperienceLevel,
     LaneConfig,
+    LibrarianProfile,
     SubscriptionEntry,
+    VanillaConfig,
     load_config,
     save_config,
     vanilla_home,
@@ -36,7 +38,19 @@ from vanilla.context_manager import (
     save_handoff_capsule,
 )
 from vanilla.coordinator import save_coordinator_state, start_coordinator
-from vanilla.credentials import credential_guide, detect_provider_credentials, save_api_key
+from vanilla.credentials import (
+    credential_guide,
+    detect_provider_credentials,
+    save_agent_github_token,
+    save_api_key,
+)
+from vanilla.delivery import (
+    ReadinessItem,
+    apply_main_protection,
+    install_lane_push_guards,
+    phase0_readiness,
+    readiness_ok,
+)
 from vanilla.design_canvas import (
     MockupSpec,
     detect_animation_sequence,
@@ -51,19 +65,33 @@ from vanilla.discovery import discover_environment, discover_hardware
 from vanilla.factory_runner import run_factory_go, save_project_blueprint
 from vanilla.installer import build_install_plan, execute_install_plan, merge_mcp_into_settings
 from vanilla.lanes import check_lane_alerts, lane_status, run_lane
+from vanilla.launcher import (
+    StartCheck,
+    check_core_tools,
+    create_desktop_shortcut,
+    ensure_docker_running,
+)
 from vanilla.local_runners import (
     compute_optimal_runner_plan,
     decide_ci_routing,
     inspect_docker_status,
+    is_image_pinned,
     local_runners_config_from_plan,
     probe_github_actions_quota,
     render_hourly_runner_schedule,
+    resolve_image_digest,
     run_hourly_resource_check,
     run_runner_feedback_loop,
     sizing_plan_to_dict,
     sync_runners_with_throttle,
     write_runners_compose,
 )
+from vanilla.managed_librarian import checkout_dir as managed_librarian_checkout
+from vanilla.managed_librarian import collection_name as managed_collection_name
+from vanilla.managed_librarian import default_repo_url as default_librarian_repo_url
+from vanilla.managed_librarian import ensure_server_running as ensure_librarian_server_running
+from vanilla.managed_librarian import install as install_managed_librarian
+from vanilla.managed_librarian import is_installed as managed_librarian_installed
 from vanilla.metrics import metrics_db_path, scan_claude_project_sessions, summarize_metrics
 from vanilla.observer import (
     add_improvement,
@@ -89,7 +117,7 @@ from vanilla.routines import (
     run_weekly_ceo,
     run_weekly_research,
 )
-from vanilla.safety import install_git_safety_hooks, scan_for_secrets_and_pii
+from vanilla.safety import evaluate_pre_push, install_git_safety_hooks, scan_for_secrets_and_pii
 from vanilla.skills_manager import (
     list_builtin_skills,
     render_active_skills_block,
@@ -102,6 +130,7 @@ from vanilla.studio import (
     start_studio,
     update_inbox_ticket,
 )
+from vanilla.system_check import run_weekly_system_check
 from vanilla.templates import (
     apply_generated_files,
     render_queue_template,
@@ -109,7 +138,16 @@ from vanilla.templates import (
 )
 from vanilla.tools.calculator import calculate
 from vanilla.tools.clock import clock_diff, clock_now
+from vanilla.tools.external_librarian import describe_librarian
+from vanilla.tools.external_librarian import reset_caches as reset_librarian_caches
 from vanilla.tools.librarian import BuiltinLibrarian
+from vanilla.updater import (
+    RESTART_EXIT_CODE,
+    UpdateStatus,
+    apply_update,
+    check_for_update,
+    install_root,
+)
 
 app = typer.Typer(
     name="vanilla",
@@ -131,6 +169,7 @@ safety_app = typer.Typer(help="Secret & PII Leak Guard: scan & block leaked API 
 resources_app = typer.Typer(help="Resource Monitor, Auto-Throttle (Gaming Mode) & Task-Manager diagnostics.")
 runners_app = typer.Typer(help="Local Docker GitHub Actions runners: sizing, cloud-first fallback router & auto-throttle.")
 improve_app = typer.Typer(help="User improvement requests and autonomous observer proposals.")
+delivery_app = typer.Typer(help="Delivery ground rules: protect the main branch, limit what agents can push.")
 
 app.add_typer(design_app, name="design", rich_help_panel="Design, Safety & Hardware")
 app.add_typer(safety_app, name="safety", rich_help_panel="Design, Safety & Hardware")
@@ -142,6 +181,7 @@ app.add_typer(coord_app, name="coordinator", rich_help_panel="Advanced / Automat
 app.add_typer(routine_app, name="routine", rich_help_panel="Advanced / Automation")
 app.add_typer(account_app, name="account", rich_help_panel="Advanced / Automation")
 app.add_typer(ops_app, name="ops", rich_help_panel="Advanced / Automation")
+app.add_typer(delivery_app, name="delivery", rich_help_panel="Advanced / Automation")
 app.add_typer(skills_app, name="skills", rich_help_panel="Advanced / Automation")
 app.add_typer(context_app, name="context", rich_help_panel="Advanced / Automation")
 app.add_typer(mcp_app, name="mcp", rich_help_panel="Advanced / Automation")
@@ -210,6 +250,178 @@ def cmd_dash() -> None:
             expand=False,
         )
     )
+
+
+def _stdin_is_interactive() -> bool:
+    """True only when a person is at a real terminal (both ends: Windows reports the null device as a TTY)."""
+    import sys
+
+    return bool(sys.stdin and sys.stdin.isatty() and sys.stdout and sys.stdout.isatty())
+
+
+MANAGED_LIBRARIAN_OFFER = (
+    "This computer can run the GPU Librarian, which finds the right code much more often than keyword search.\n"
+    "It needs about 5 GB of downloads and uses roughly 5 to 6 GB of memory while it is searching.\n"
+    "Keyword search keeps working either way."
+)
+
+
+def _install_managed_librarian(cfg: VanillaConfig) -> bool:
+    """Download, configure and start the GPU Librarian on this computer; switch Vanilla to use it."""
+    repo_url = cfg.managed_librarian.repo_url or default_librarian_repo_url(install_root())
+    console.print("Downloading and installing the Librarian. This can take several minutes…")
+    result = install_managed_librarian(cfg, repo_url=repo_url)
+    if not result.ok:
+        console.print(f"[red]{result.detail}[/red]")
+        console.print("Nothing else was changed: keyword search keeps answering.")
+        return False
+    cfg.managed_librarian.enabled = True
+    cfg.tools.librarian_mode = "external"
+    cfg.tools.external_librarian_repo = managed_collection_name(cfg)
+    save_config(cfg)
+    reset_librarian_caches()
+    console.print(f"[green]{result.detail}[/green]")
+    _state, sentence = ensure_librarian_server_running(cfg)
+    console.print(f"Librarian: {sentence}")
+    return True
+
+
+def _update_managed_librarian() -> None:
+    """Bring the managed Librarian forward too, by the same fast-forward-only rule as Vanilla itself."""
+    if not managed_librarian_installed():
+        return
+    root = managed_librarian_checkout()
+    status = check_for_update(root)
+    if status.update_available:
+        result = apply_update(root)
+        console.print(f"Librarian: {result.detail}" + (" Restart it to use the new version." if result.updated else ""))
+    elif status.state == "local_changes":
+        console.print(f"[yellow]Librarian: {status.detail}[/yellow]")
+
+
+def _print_update_status(status: UpdateStatus) -> None:
+    if status.update_available:
+        console.print(f"[bold yellow]{status.detail}[/bold yellow]  (yours: {status.current} → latest: {status.latest})")
+        for subject in status.changes:
+            console.print(f"  • {subject}")
+        if status.behind > len(status.changes):
+            console.print(f"  … and {status.behind - len(status.changes)} more")
+    elif status.state == "up_to_date":
+        console.print(f"[green]{status.detail}[/green] [dim]({status.current})[/dim]")
+    elif status.state == "local_changes":
+        console.print(f"[yellow]{status.detail}[/yellow]")
+    else:
+        console.print(f"[dim]{status.detail}[/dim]")
+
+
+@app.command("update", rich_help_panel="Everyday Cockpit")
+def cmd_update(
+    check: bool = typer.Option(False, "--check", help="Only look for an update; install nothing."),
+) -> None:
+    """Get the latest Vanilla from GitHub. Only ever moves forward to the published version; never touches your projects."""
+    status = check_for_update()
+    _print_update_status(status)
+    if check:
+        return
+    if status.update_available:
+        result = apply_update()
+        if not result.updated:
+            console.print(f"[red]{result.detail}[/red]")
+            raise typer.Exit(code=1)
+        console.print(f"[green]{result.detail}[/green]")
+    _update_managed_librarian()
+
+
+@app.command("start", rich_help_panel="Everyday Cockpit")
+def cmd_start(
+    no_update_check: bool = typer.Option(False, "--no-update-check", help="Skip looking for a newer Vanilla."),
+    no_docker: bool = typer.Option(False, "--no-docker", help="Do not start Docker."),
+) -> None:
+    """What the desktop shortcut runs: look for an update, get this computer ready, open the cockpit."""
+    import subprocess
+    import sys
+
+    cfg = load_config()
+    console.print(f"[bold cyan]Vanilla[/bold cyan] {__version__}")
+
+    # 1. Is there a newer Vanilla? Nothing is installed unless the person types `update`.
+    if cfg.launcher.check_updates and not no_update_check:
+        status = check_for_update()
+        _print_update_status(status)
+        if status.update_available:
+            if _stdin_is_interactive():
+                answer = typer.prompt(
+                    "Type update and press Enter to install it now, or just press Enter to skip",
+                    default="",
+                    show_default=False,
+                )
+                if answer.strip().lower() in ("update", "u", "y", "yes"):
+                    result = apply_update()
+                    if result.updated:
+                        console.print(f"[green]{result.detail}[/green] Restarting with the new version…")
+                        raise typer.Exit(code=RESTART_EXIT_CODE)
+                    console.print(f"[red]{result.detail}[/red]")
+            else:
+                console.print("Run `vanilla update` to install it.")
+
+    # 2. Is everything Vanilla needs here? Docker is started in the background when it is installed.
+    checks = [
+        *check_core_tools(cfg),
+        ensure_docker_running(start=cfg.launcher.start_docker and not no_docker),
+    ]
+    badges = {
+        "ok": "[green]ready[/green]",
+        "starting": "[yellow]starting[/yellow]",
+        "optional": "[dim]not running[/dim]",
+        "missing": "[red]missing[/red]",
+    }
+    if cfg.managed_librarian.enabled and cfg.managed_librarian.autostart:
+        lib_state, lib_sentence = ensure_librarian_server_running(cfg)
+        checks.append(StartCheck("Librarian", lib_state, lib_sentence))
+    table = Table(show_header=False, box=None, padding=(0, 1))
+    for item in checks:
+        table.add_row(item.name, badges[item.state], item.detail + (f"  →  {item.fix}" if item.fix else ""))
+    console.print(table)
+
+    # 2b. Offer the GPU Librarian once, on a computer whose hardware was measured as able to run it.
+    if (
+        cfg.onboarded
+        and cfg.managed_librarian.enabled is None
+        and cfg.hardware.recommended_librarian_profile == LibrarianProfile.HYBRID_GPU_FULL
+        and _stdin_is_interactive()
+    ):
+        console.print(MANAGED_LIBRARIAN_OFFER)
+        if typer.confirm("Install it now?", default=False):
+            _install_managed_librarian(cfg)
+        else:
+            cfg.managed_librarian.enabled = False
+            save_config(cfg)
+            console.print("Not installed. You can do it later with `vanilla tools librarian install`.")
+
+    # 3. First time on this computer: guided setup.
+    if not cfg.onboarded:
+        if _stdin_is_interactive():
+            console.print("[bold]First time here — let's set Vanilla up.[/bold]")
+            subprocess.run([sys.executable, "-m", "vanilla.cli", "onboard"], check=False)
+        else:
+            console.print("Vanilla is not set up yet. Run `vanilla onboard`.")
+
+    # 4. The cockpit.
+    cmd_dash()
+
+
+@app.command("shortcut", rich_help_panel="Advanced / Automation")
+def cmd_shortcut() -> None:
+    """Put a Vanilla shortcut on the Desktop: double-click it to check for updates, start Docker and open the cockpit."""
+    root = install_root()
+    if root is None:
+        console.print(
+            "[red]This copy of Vanilla was not installed with `git clone`, so a shortcut cannot point at it.[/red]"
+        )
+        raise typer.Exit(code=1)
+    path = create_desktop_shortcut(root)
+    console.print(f"[green]Shortcut created:[/green] {path}")
+    console.print("Double-click it to open Vanilla. It is safe to delete; run `vanilla shortcut` to make it again.")
 
 
 @app.command("home", rich_help_panel="Everyday Cockpit")
@@ -475,6 +687,27 @@ def cmd_safety_install_hook(
         console.print(f"  - {h}")
 
 
+@safety_app.command("pre-push")
+def cmd_safety_pre_push(
+    path: Path | None = typer.Argument(None, help="Git repository path (defaults to the current directory)."),
+) -> None:
+    """Lane push guard, called by the Git `pre-push` hook. Reads the pushed refs from standard input."""
+    import sys
+
+    cfg = load_config()
+    refusals = evaluate_pre_push(
+        path or Path.cwd(),
+        sys.stdin.read(),
+        default_branch=cfg.project.default_branch if cfg.project else "main",
+        gated_patterns=list(cfg.project.owner_gated_paths) if cfg.project else [],
+    )
+    if not refusals:
+        return
+    for reason in refusals:
+        console.print(f"[red]Push stopped:[/red] {reason}")
+    raise typer.Exit(code=2)
+
+
 @app.command("benchmark", rich_help_panel="Design, Safety & Hardware")
 def cmd_benchmark(
     save: bool = typer.Option(False, "--save", help="Save measured benchmark & optimal Librarian profile into `~/.vanilla/config.yaml`."),
@@ -690,6 +923,35 @@ def cmd_runners_generate() -> None:
     out = write_runners_compose(cfg)
     console.print(f"[green]Local Docker runner compose file written:[/green] {out}")
     console.print("Export `GITHUB_RUNNER_TOKEN` and run: `docker compose -f " + str(out) + " up -d`")
+    if not is_image_pinned(cfg.local_runners.docker_image):
+        console.print(
+            f"[yellow]The runner image `{cfg.local_runners.docker_image}` is a moving tag.[/yellow] "
+            "Run `vanilla runners pin --pull` to lock it to an exact version."
+        )
+
+
+@runners_app.command("pin")
+def cmd_runners_pin(
+    pull: bool = typer.Option(False, "--pull", help="Download the image first if it is not on this computer yet."),
+) -> None:
+    """Lock the local runner image to an exact digest so the code that runs your CI cannot change silently."""
+    cfg = load_config()
+    image = cfg.local_runners.docker_image
+    if is_image_pinned(image):
+        console.print(f"[green]Already locked:[/green] {image}")
+        return
+    pinned = resolve_image_digest(image, pull=pull)
+    if not pinned:
+        console.print(
+            f"[yellow]Could not read a digest for `{image}`.[/yellow] Docker must be running and the image "
+            "must be downloaded — try `vanilla runners pin --pull`."
+        )
+        raise typer.Exit(code=1)
+    cfg.local_runners.docker_image = pinned
+    save_config(cfg)
+    console.print(f"[green]Runner image locked:[/green] {pinned}")
+    if cfg.local_runners.enabled:
+        console.print(f"Compose file updated: {write_runners_compose(cfg)}")
 
 
 @runners_app.command("sync")
@@ -1059,6 +1321,14 @@ def cmd_setup(
         console.print(f"[green]Registered Vanilla MCP in {gemini_settings}[/green]")
 
 
+_LIBRARIAN_BADGES = {
+    "gpu": "[green]GPU[/green]",
+    "keyword": "[green]KEYWORD[/green]",
+    "fallback": "[yellow]KEYWORD (fallback)[/yellow]",
+    "disabled": "[dim]off[/dim]",
+}
+
+
 @app.command("doctor", rich_help_panel="Everyday Cockpit")
 def cmd_doctor() -> None:
     """Verify environment, installed AI CLIs (Claude & Gemini), hardware, and Vanilla setup."""
@@ -1097,6 +1367,8 @@ def cmd_doctor() -> None:
         f"{hw.cpu_logical_cores} threads, {hw.ram_available_gb:.1f}/{hw.ram_total_gb:.1f} GB RAM free, "
         f"{hw.disk_free_gb:.1f} GB disk free, {len(hw.gpus)} GPU(s)",
     )
+    lib_state, lib_detail = describe_librarian(cfg)
+    table.add_row("Librarian", _LIBRARIAN_BADGES[lib_state], lib_detail)
     console.print(table)
 
 
@@ -1246,6 +1518,80 @@ def cmd_auth(
                     expand=False,
                 )
             )
+
+
+def _print_delivery_checklist(items: list[ReadinessItem]) -> None:
+    badges = {
+        "ok": "[green]OK[/green]",
+        "todo": "[yellow]TO DO[/yellow]",
+        "unknown": "[yellow]UNKNOWN[/yellow]",
+        "n/a": "[dim]n/a[/dim]",
+    }
+    table = Table(title="Delivery Ground Rules")
+    table.add_column("Rule", style="bold")
+    table.add_column("Status")
+    table.add_column("Details")
+    table.add_column("How to fix")
+    for item in items:
+        table.add_row(item.name, badges.get(item.status, item.status), item.detail, item.fix)
+    console.print(table)
+
+
+@delivery_app.command("status")
+def cmd_delivery_status() -> None:
+    """Show whether the ground rules for agent push authority are in place. Changes nothing."""
+    items = phase0_readiness(load_config())
+    _print_delivery_checklist(items)
+    if readiness_ok(items):
+        console.print("[green]All ground rules are in place.[/green]")
+    else:
+        console.print("Run `vanilla delivery setup --apply` to put the missing rules in place.")
+
+
+@delivery_app.command("setup")
+def cmd_delivery_setup(
+    apply: bool = typer.Option(
+        False,
+        "--apply",
+        help="Install lane push guards and add the GitHub rule that blocks force pushes to and deletion of the main branch.",
+    ),
+) -> None:
+    """Put the delivery ground rules in place (dry run unless `--apply`)."""
+    cfg = load_config()
+    if not apply:
+        _print_delivery_checklist(phase0_readiness(cfg))
+        console.print(
+            "Dry run — nothing was changed. `--apply` installs the lane push guards on this computer and adds "
+            "one rule on GitHub: the main branch can no longer be force-pushed or deleted, by anyone."
+        )
+        return
+
+    for lane_name, outcome in install_lane_push_guards(cfg).items():
+        console.print(f"Lane '{lane_name}' push guard: {outcome}")
+    result = apply_main_protection(cfg)
+    colour = "green" if result["ok"] else "yellow"
+    console.print(f"[{colour}]Main branch protection:[/{colour}] {result['detail']}")
+
+    items = phase0_readiness(cfg)
+    _print_delivery_checklist(items)
+    if not readiness_ok(items):
+        raise typer.Exit(code=1)
+
+
+@delivery_app.command("token")
+def cmd_delivery_token() -> None:
+    """Store the limited GitHub key that agents use instead of your own login (typed hidden, saved in ~/.vanilla/.env)."""
+    console.print(
+        "Create a fine-grained GitHub token for this one repository that can read and write code, pull "
+        "requests and issues, and read Actions — and nothing else (no secrets, no settings, no admin)."
+    )
+    token = typer.prompt("Paste the token", hide_input=True)
+    try:
+        env_path = save_agent_github_token(token)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[green]Saved privately in {env_path}.[/green] Lane agents will use it from their next run.")
 
 
 @app.command("explain", rich_help_panel="Everyday Cockpit")
@@ -1620,6 +1966,16 @@ def cmd_routine_sc(
     console.print(f"[green]Executive brief written:[/green] {out}")
 
 
+@routine_app.command("system-check")
+def cmd_routine_system_check() -> None:
+    """Report what changed on this computer since the last check (hardware, software, mismatched settings). No AI; changes nothing."""
+    out = run_weekly_system_check(load_config())
+    console.print(f"[green]System check written:[/green] {out}")
+    text = out.read_text(encoding="utf-8")
+    summary = text.split("## This computer now", 1)[0].split("## What changed since the last check", 1)[-1]
+    console.print("[bold]What changed since the last check[/bold]" + summary.rstrip())
+
+
 @routine_app.command("weekly")
 def cmd_routine_weekly(
     skip_agent: bool = typer.Option(False, "--skip-agent"),
@@ -1628,6 +1984,9 @@ def cmd_routine_weekly(
 ) -> None:
     """Run the full 5-step weekly chain: Librarian -> Researcher -> Accountant -> CEO -> Coordinator."""
     cfg = load_config()
+    if cfg.weekly_routine.system_check_enabled:
+        sysc = run_weekly_system_check(cfg)
+        console.print(f"[green]Pre-flight (System Check, no AI):[/green] {sysc}")
     if cfg.weekly_routine.head_librarian_enabled:
         hl = run_head_librarian(cfg, skip_agent=skip_agent, agent_override=agent)
         console.print(f"[green]Step 1 (Head Librarian):[/green] {hl}")
@@ -1800,6 +2159,32 @@ def cmd_tools_calc(
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
     console.print(f"{res['expression']} = [bold green]{res['formatted']}[/bold green]")
+
+
+@tools_app.command("librarian")
+def cmd_tools_librarian(
+    mode: str | None = typer.Argument(
+        None,
+        help="`install` (download and start the GPU Librarian on this computer), or switch mode: `external` "
+        "(GPU Librarian, keyword fallback), `builtin` (keyword only), `disabled`. Omit to see which is answering.",
+    ),
+) -> None:
+    """Show which Librarian is answering, install the GPU Librarian here, or switch between it and keyword search."""
+    cfg = load_config()
+    if mode == "install":
+        if not _install_managed_librarian(cfg):
+            raise typer.Exit(code=1)
+        return
+    if mode is not None:
+        if mode not in ("builtin", "external", "disabled"):
+            console.print("[red]Choose one of: install, external, builtin, disabled.[/red]")
+            raise typer.Exit(code=1)
+        cfg.tools.librarian_mode = mode  # type: ignore[assignment]
+        save_config(cfg)
+        reset_librarian_caches()
+        console.print(f"[green]Librarian mode set to `{mode}`.[/green]")
+    state, detail = describe_librarian(cfg)
+    console.print(f"{_LIBRARIAN_BADGES[state]}  {detail}")
 
 
 @tools_app.command("refresh")

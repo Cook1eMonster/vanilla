@@ -263,6 +263,8 @@ class WeeklyRoutineConfig(BaseModel):
     ] = "friday"
     hour: int = Field(default=7, ge=0, le=23)
     minute: int = Field(default=0, ge=0, le=59)
+    # Pre-flight: deterministic hardware & software change report (no AI), before the five steps.
+    system_check_enabled: bool = True
     head_librarian_enabled: bool = True
     head_librarian_agent: AgentName | None = None
     research_enabled: bool = True
@@ -306,6 +308,9 @@ class ToolsConfig(BaseModel):
     calculator_enabled: bool = True
     librarian_mode: Literal["builtin", "external", "disabled"] = "builtin"
     external_librarian_url: str = "http://127.0.0.1:8765/mcp"
+    # Name of this project's collection on the Librarian server. Empty = identify it by folder
+    # (this computer) or git remote (another computer). Set by the managed Librarian.
+    external_librarian_repo: str = ""
     mcp_host: str = "127.0.0.1"
     mcp_port: int = 8766
     core_instruction: str = DEFAULT_CORE_INSTRUCTION
@@ -318,6 +323,12 @@ class ToolsConfig(BaseModel):
         default_factory=lambda: list(DEFAULT_ENGINEERING_PRINCIPLES)
     )
     extra_rules: list[str] = Field(default_factory=list)
+
+    @property
+    def keeps_builtin_index(self) -> bool:
+        """The built-in keyword index is maintained in `external` mode too: it is the fallback
+        whenever the GPU Librarian is not running or does not serve the project."""
+        return self.librarian_mode in ("builtin", "external")
 
     def resolve_shelf_path(self, name: str) -> Path | None:
         shelf = self.shelves.get(name)
@@ -457,6 +468,9 @@ class LocalRunnersConfig(BaseModel):
     container_prefix: str = "vanilla-gha-runner"
     labels: list[str] = Field(default_factory=lambda: ["self-hosted", "vanilla-local"])
     ephemeral: bool = True
+    # Off by default: mounting the host Docker socket lets any CI job (including a bad dependency's
+    # install script) control Docker on this computer. Turn on only if CI must build images or use `services:`.
+    allow_docker_in_jobs: bool = False
     throttle_feedback_enabled: bool = True
     disable_on_standstill: bool = True  # `docker stop` frees 100% RAM/CPU/GPU; `docker start` re-enables
     hourly_check_enabled: bool = True
@@ -467,6 +481,21 @@ class LocalRunnersConfig(BaseModel):
             "gemini": "gemini-2.5-flash-lite",
         }
     )
+
+
+class LauncherConfig(BaseModel):
+    """What `vanilla start` (the desktop shortcut) does each time it opens."""
+
+    check_updates: bool = True  # look whether a newer Vanilla was published; installs only when asked
+    start_docker: bool = True  # start Docker in the background when it is installed but not running
+
+
+class ManagedLibrarianConfig(BaseModel):
+    """The GPU Librarian that Vanilla itself installs and starts on this computer."""
+
+    enabled: bool | None = None  # None = not asked yet; True = installed and started by Vanilla; False = declined
+    repo_url: str = ""  # empty = the `librarian-mcp` sibling of the repository Vanilla was cloned from
+    autostart: bool = True  # start it in the background whenever Vanilla opens
 
 
 class UserProfile(BaseModel):
@@ -497,6 +526,8 @@ class VanillaConfig(BaseModel):
     metrics: MetricsConfig = Field(default_factory=MetricsConfig)
     resource_guard: ResourceGuardConfig = Field(default_factory=ResourceGuardConfig)
     local_runners: LocalRunnersConfig = Field(default_factory=LocalRunnersConfig)
+    launcher: LauncherConfig = Field(default_factory=LauncherConfig)
+    managed_librarian: ManagedLibrarianConfig = Field(default_factory=ManagedLibrarianConfig)
 
     def get_lane(self, name: str) -> LaneConfig | None:
         for lane in self.lanes:

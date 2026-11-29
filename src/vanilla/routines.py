@@ -23,6 +23,7 @@ from vanilla.governance import (
     detect_accountant_gaps,
     detect_librarian_gaps,
     detect_researcher_gaps,
+    gaps_sidecar_path,
     persist_and_render_gaps,
     run_ceo_review,
 )
@@ -210,7 +211,7 @@ def run_head_librarian(
     health_md = "# Health X-Ray\n\nNo project configured.\n"
     if cfg.project and Path(cfg.project.path).is_dir():
         proj_path = Path(cfg.project.path)
-        if cfg.tools.librarian_mode == "builtin":
+        if cfg.tools.keeps_builtin_index:
             lib = BuiltinLibrarian(
                 proj_path,
                 resolved_home / "librarian" / f"{cfg.project.name}.sqlite",
@@ -256,8 +257,12 @@ def run_head_librarian(
     existing_brief = brief_file.read_text(encoding="utf-8")
     if CONCLUSION_HEADING not in existing_brief:
         lib_gaps = detect_librarian_gaps(health_md, repo_configured=bool(cfg.project))
-        conclusion = persist_and_render_gaps("librarian", lib_gaps, home=resolved_home)
+        conclusion = persist_and_render_gaps("librarian", lib_gaps, home=resolved_home, rep_dir=rep_dir)
         brief_file.write_text(existing_brief.rstrip() + "\n" + conclusion, encoding="utf-8")
+    else:
+        # The agent wrote its own conclusion: there is no data file for it, and an older one from
+        # an earlier run today must not be mistaken for it.
+        gaps_sidecar_path(rep_dir, "librarian").unlink(missing_ok=True)
 
     dated_copy = reports_dir(resolved_home) / f"weekly-librarian-brief-{date_str}.md"
     shutil.copyfile(brief_file, dated_copy)
@@ -532,7 +537,7 @@ def run_weekly_research(
         stack=stack,
         context_checked=r_cfg.research_check_context_windows,
     )
-    conclusion = persist_and_render_gaps("researcher", res_gaps, home=resolved_home)
+    conclusion = persist_and_render_gaps("researcher", res_gaps, home=resolved_home, rep_dir=rep_dir)
 
     out_file = rep_dir / "weekly-research.md"
     out_file.write_text("\n".join(lines).rstrip() + "\n" + conclusion, encoding="utf-8")
@@ -564,7 +569,7 @@ def run_weekly_accountant(
 
     # Hardcoded final step: self-audit gaps + immediate fix + structural prevention
     acct_gaps = detect_accountant_gaps(summary)
-    conclusion = persist_and_render_gaps("accountant", acct_gaps, home=resolved_home)
+    conclusion = persist_and_render_gaps("accountant", acct_gaps, home=resolved_home, rep_dir=rep_dir)
 
     out_file = rep_dir / "weekly-accounting.md"
     out_file.write_text(md.rstrip() + "\n" + conclusion, encoding="utf-8")
@@ -632,9 +637,14 @@ def run_site_check(
             if (rep_dir / "coordinator-handover.md").exists()
             else ""
         )
+        system_note = (
+            f" Also read `{rep_dir / 'weekly-system-check.md'}` (measured hardware & software changes on this computer, and settings that no longer match it)."
+            if (rep_dir / "weekly-system-check.md").exists()
+            else ""
+        )
         prompt = (
             f"{cfg.tools.core_instruction}\n"
-            f"You are the read-only Director of Operations. Read `{facts_file}`.{research_note}{acct_note}{ceo_note}\n"
+            f"You are the read-only Director of Operations. Read `{facts_file}`.{system_note}{research_note}{acct_note}{ceo_note}\n"
             "Translate the CEO's handover into concrete assembly-lane queue items sized to "
             f"{int(cfg.metrics.context_target_low*100)}%-{int(cfg.metrics.context_target_high*100)}% of each model's context window, "
             "checking moderate FP & pragmatic DDD compliance.\n"
