@@ -223,4 +223,4 @@ uv run pytest -v
 uv run ruff check src tests
 ```
 
-See [ARCHITECTURE.md](ARCHITECTURE.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [ETHICS.md](ETHICS.md) (our **Do No Harm** commitment & accidental-leak safety guardrails). [MIT Licensed](LICENSE).
+See [ARCHITECTURE.md](ARCHITECTURE.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [ETHICS.md](ETHICS.md) (our **Do No Harm** commitment & accidental-leak safety guardrails). Licensed under [GNU AGPL-3.0](LICENSE) (contact the maintainer for commercial/dual-licensing inquiries).

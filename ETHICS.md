@@ -1,8 +1,8 @@
 # Ethics & Responsible Use (`ETHICS.md`)
 
-Vanilla is released under the [MIT License](LICENSE) so that anyone — from curious 9-year-olds and non-technical builders to experienced engineers — can build and maintain helpful software freely.
+Vanilla is released under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE) so that anyone — from curious 9-year-olds and non-technical builders to experienced engineers — can build and maintain helpful software freely, while ensuring any commercial product or hosted service incorporating Vanilla's code must either share its source under AGPL-3.0 or arrange a separate commercial license with the project owner.
 
-Alongside the legal terms of MIT, the project maintainers set out this **Do No Harm** commitment and Acceptable Use standard. Vanilla's default agent instructions, guardrails, and safety checks actively enforce these boundaries, and we will not accept contributions, skills, or support requests that violate them.
+Alongside the legal terms of AGPL-3.0, the project maintainers set out this **Do No Harm** commitment and Acceptable Use standard. Vanilla's default agent instructions, guardrails, and safety checks actively enforce these boundaries, and we will not accept contributions, skills, or support requests that violate them.
 
 ## 1. Do No Harm (Refused Uses)
 Vanilla's default agent instructions direct connected AI agents (Claude, Gemini, Antigravity) to refuse assisting with:

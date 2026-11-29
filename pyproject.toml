@@ -3,7 +3,7 @@ name = "vanilla-harness"
 version = "0.1.0"
 description = "Personal AI factory harness for Claude Code and Gemini CLI: LangGraph onboarding, dynamic build lanes, Librarian search, Clock & Calculator MCP, weekly routines, and light workflow metrics."
 readme = "README.md"
-license = { text = "MIT" }
+license = { text = "AGPL-3.0-only" }
 requires-python = ">=3.12"
 authors = [
     { name = "Vanilla Contributors" },
@@ -13,7 +13,7 @@ classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
+    "License :: OSI Approved :: GNU Affero General Public License v3",
     "Programming Language :: Python :: 3.12",
     "Topic :: Software Development :: Build Tools",
 ]
