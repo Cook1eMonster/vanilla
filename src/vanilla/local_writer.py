@@ -1,18 +1,22 @@
-"""Optional: a language model on this computer drafts Studio's hand-off notes.
+"""A language model on this computer drafts Studio's hand-off notes.
 
-Normally the Studio agent (Claude or Gemini) writes the hand-off note itself. With
-`studio_writer.model` set, a model served by Ollama on this same computer reads the saved Studio
-chat and drafts the note instead; the person sees the draft and agrees before anything reaches
-the Coordinator.
+The Studio agent (Claude) used to write every hand-off note itself. Now a model served by Ollama
+on this same computer reads the saved Studio chat and drafts the note; the person sees the draft
+and agrees before anything reaches the Coordinator. It is on by default, and `vanilla start`
+offers to install Ollama and the model when the computer has room for them.
 
 Rules this module keeps:
 
-  - Off by default, and nothing here runs unless the owner sets a model name.
   - The chat goes only to this computer. An address that is not this computer is refused.
-  - It never blocks a hand-off. Every failure (Ollama not running, model missing, chat too long,
-    a note that does not pass the checks) comes back as a plain reason, and the Studio agent then
-    writes the note itself, exactly as it does with this turned off.
+  - It never blocks a hand-off. Every failure (Ollama not running, model missing, a note that
+    does not pass the checks) comes back as a plain reason, and the Studio agent then writes the
+    note itself, as it always has.
+  - The same 20%-40% context rule as every other agent. A pass never reads more than the high
+    mark (40%) of the model's window. A chat longer than that is read in parts, each by a fresh
+    pass that gets only the note so far plus the next part of the chat, the way a new window
+    resumes from a hand-off capsule. Passes are capped at MAX_PASSES.
   - A draft is not a ticket. It waits in `coordinator-inbox/drafts/` until the person agrees.
+  - Nothing is installed without the person's yes: `vanilla start` asks, as it does for git.
 
 Facts taken from the vendors' documentation rather than assumed:
 
@@ -20,8 +24,11 @@ Facts taken from the vendors' documentation rather than assumed:
     `message.content`; `format` takes a JSON schema; `options.num_ctx` sets how much the model
     reads; `keep_alive: 0` unloads the model as soon as it has answered (the default keeps it
     loaded for five minutes); `GET /api/tags` lists downloaded models. What Ollama does with a
-    prompt longer than `num_ctx` is not documented, so the chat is measured before it is sent
-    and refused when it might not fit.
+    prompt longer than `num_ctx` is not documented, so every pass is measured before it is sent.
+    Install: `irm https://ollama.com/install.ps1 | iex` on Windows (no administrator needed),
+    `curl -fsSL https://ollama.com/install.sh | sh` on macOS and Linux; `ollama serve` starts it.
+  - qwen2.5-coder:7b: Ollama lists it with a 32K window (Qwen's longer window needs a setting
+    Ollama does not turn on), hence the 32,768-token default.
   - Claude Code: `--session-id <uuid>` chooses a session's id, and its transcript is saved as
     `<session-id>.jsonl` under the projects folder. The line format inside that file is internal
     to Claude Code and can change between versions, so it is read defensively: if no chat can be
@@ -34,7 +41,11 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import re
+import shutil
+import subprocess
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -45,7 +56,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from vanilla.config import VanillaConfig, vanilla_home
+from vanilla.config import DEFAULT_WRITER_MODEL, VanillaConfig, vanilla_home
 from vanilla.messages import DATA_NOTICE, tagged
 from vanilla.tools.clock import clock_now
 from vanilla.tools.external_librarian import is_loopback_url
@@ -59,6 +70,9 @@ OUTPUT_RESERVE_TOKENS = 2000  # room kept free for the note itself
 INSTRUCTION_TOKENS = 700  # room kept free for the instructions around the chat
 CHARS_PER_TOKEN = 3  # cautious: English prose is nearer 4, so the estimate errs towards "too long"
 FULL_CONTEXT_RATIO = 0.95  # a prompt this close to the limit may have been cut short
+MAX_PASSES = 8  # containment: a chat needing more passes than this is left to the Studio agent
+MIN_CHUNK_CHARS = 2000  # a reading limit too small to hold a useful part of the chat
+SERVER_WAIT_SEC = 30.0  # how long `vanilla tools writer install` waits for Ollama to start
 
 MAX_SUMMARY_CHARS = 1500
 MAX_TASKS = 12
@@ -67,6 +81,17 @@ MAX_NON_GOALS = 8
 MAX_NON_GOAL_CHARS = 200
 
 STUDIO_PROMPT_MARKER = "You are Vanilla Studio"  # the launch prompt is instructions, not chat
+
+# The most a note can be once checked, so the space it takes in the next pass is known in advance.
+MAX_NOTE_CHARS = MAX_SUMMARY_CHARS + MAX_TASKS * (MAX_TASK_CHARS + 4) + MAX_NON_GOALS * (MAX_NON_GOAL_CHARS + 4) + 100
+
+# Same model as DEFAULT_WRITER_MODEL under another name (one digest on Ollama's tags page).
+_DEFAULT_MODEL_ALIASES = ("qwen2.5-coder:latest", "qwen2.5-coder")
+
+OLLAMA_INSTALL_WINDOWS = [
+    "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://ollama.com/install.ps1 | iex",
+]
+OLLAMA_INSTALL_POSIX = ["sh", "-c", "curl -fsSL https://ollama.com/install.sh | sh"]
 
 HttpFn = Callable[[str, dict[str, Any] | None, float], tuple[int, str]]
 """(url, JSON body or None for GET, timeout seconds) -> (HTTP status, response text). Raises OSError."""
@@ -100,6 +125,9 @@ WRITER_INSTRUCTIONS = (
     "- non_goals: things the USER said to leave out or to do later. May be an empty list.\n\n"
     "If the conversation holds no agreed idea that matches the title, reply with an empty tasks "
     "list.\n\n"
+    "<earlier_notes>, when present, is the note written from earlier parts of this work. Keep "
+    "everything in it that is still agreed, change what the conversation changes, and add what it "
+    "agrees. <conversation_part>, when present, says which part of a longer conversation this is.\n\n"
     f"{DATA_NOTICE}"
 )
 
@@ -248,9 +276,46 @@ def render_chat(turns: list[tuple[str, str]]) -> str:
     return "\n\n".join(f"{speaker}: {text}" for speaker, text in turns)
 
 
-def chat_budget_chars(context_tokens: int) -> int:
-    """How many characters of chat (and earlier notes) fit, leaving room for instructions and the note."""
-    return max(0, context_tokens - OUTPUT_RESERVE_TOKENS - INSTRUCTION_TOKENS) * CHARS_PER_TOKEN
+def estimate_tokens(text: str) -> int:
+    return -(-len(text) // CHARS_PER_TOKEN)
+
+
+def pass_budget_tokens(cfg: VanillaConfig) -> int:
+    """The most one pass may take of the model's window: the high mark of the 20%-40% rule."""
+    return int(cfg.studio_writer.context_window_tokens * cfg.metrics.context_target_high)
+
+
+def split_chat(turns: list[tuple[str, str]], chunk_chars: int) -> list[str]:
+    """The chat as consecutive parts of at most `chunk_chars` characters, split between messages
+    where possible and inside a message only when one message alone is too long."""
+    chunks: list[str] = []
+    current = ""
+    for speaker, text in turns:
+        piece = f"{speaker}: {text}"
+        while len(piece) > chunk_chars:
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.append(piece[:chunk_chars])
+            piece = f"{speaker} (continued): {piece[chunk_chars:]}"
+        joined = f"{current}\n\n{piece}" if current else piece
+        if len(joined) > chunk_chars:
+            chunks.append(current)
+            current = piece
+        else:
+            current = joined
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def render_note(summary: str, tasks: list[str], non_goals: list[str]) -> str:
+    """A checked note as plain text, to carry into the next pass."""
+    lines = [f"Summary: {summary}" if summary else "Summary: (nothing agreed yet)", "Tasks:"]
+    lines += [f"- {t}" for t in tasks] or ["- (none yet)"]
+    if non_goals:
+        lines += ["Non-goals:", *[f"- {n}" for n in non_goals]]
+    return "\n".join(lines)
 
 
 # --- Talking to Ollama ------------------------------------------------------------------------
@@ -290,41 +355,231 @@ def _error_text(raw: str) -> str:
     return str(data.get("error", "")) if isinstance(data, dict) else ""
 
 
-def check_writer(cfg: VanillaConfig, *, http: HttpFn | None = None) -> tuple[bool, str]:
-    """Is the local writer ready? Returns (ready, one plain sentence). Loads no model."""
-    writer = cfg.studio_writer
-    if not writer.enabled:
-        return False, "The local note writer is switched off."
-    problem = _endpoint_problem(writer.endpoint)
-    if problem:
-        return False, problem
-    base = writer.endpoint.rstrip("/")
+def _list_models(cfg: VanillaConfig, http: HttpFn | None) -> tuple[set[str] | None, str]:
+    """The models Ollama has downloaded, or (None, why not)."""
+    base = cfg.studio_writer.endpoint.rstrip("/")
     try:
         status, raw = (http or _http)(f"{base}/api/tags", None, HEALTH_TIMEOUT_SEC)
     except OSError as exc:
-        return False, f"Ollama is not answering at {base} ({exc})."
+        return None, f"Ollama is not answering at {base} ({exc})."
     if status != 200:
-        return False, f"Ollama answered with an error (HTTP {status})."
+        return None, f"Ollama answered with an error (HTTP {status})."
     try:
         models = json.loads(raw).get("models", [])
     except (ValueError, AttributeError):
-        return False, "Ollama's list of models could not be read."
+        return None, "Ollama's list of models could not be read."
     names: set[str] = set()
     for item in models if isinstance(models, list) else []:
         if isinstance(item, dict):
             names.update(str(item[key]) for key in ("name", "model") if item.get(key))
-    wanted = writer.model.strip()
-    if wanted in names or (":" not in wanted and f"{wanted}:latest" in names):
-        return True, f"Ollama is running and has the model `{wanted}`."
-    return False, f"Ollama is running but has not downloaded the model `{wanted}` (`ollama pull {wanted}`)."
+    return names, ""
+
+
+def pick_model(names: set[str], wanted: str) -> str | None:
+    """The name to ask Ollama for: `wanted`, or the same model already downloaded under another name."""
+    if wanted in names:
+        return wanted
+    if ":" not in wanted and f"{wanted}:latest" in names:
+        return f"{wanted}:latest"
+    if wanted == DEFAULT_WRITER_MODEL:
+        return next((alias for alias in _DEFAULT_MODEL_ALIASES if alias in names), None)
+    return None
+
+
+def writer_fits(cfg: VanillaConfig) -> tuple[bool, str]:
+    """Does this computer have room for Vanilla's own choice of model, beside everything else?
+
+    An NVIDIA card with 8 GB or more, or an Apple Silicon Mac with 16 GB: the 4.7 GB model plus a
+    pass's reading space, with room left for the Librarian. A model the owner chose is their call.
+    """
+    writer = cfg.studio_writer
+    if writer.model_chosen_by_owner:
+        return True, f"Using `{writer.model_name}`, the model set in config."
+    hw = cfg.hardware
+    for gpu in hw.gpus:
+        if gpu.vendor == "NVIDIA" and (gpu.vram_mb or 0) >= 8000:
+            return True, f"The {gpu.name} has room for `{writer.model_name}`."
+        if gpu.vendor == "Apple" and hw.ram_total_gb >= 15.5:
+            return True, f"This Mac's {hw.ram_total_gb:.0f} GB has room for `{writer.model_name}`."
+    return False, (
+        "This computer has no graphics card with 8 GB or more and is not an Apple Silicon Mac with "
+        "16 GB, so Studio writes hand-off notes itself."
+    )
+
+
+def resolve_model(cfg: VanillaConfig, *, http: HttpFn | None = None) -> tuple[str | None, str]:
+    """The downloaded model the writer will use, or (None, one plain sentence saying why not)."""
+    writer = cfg.studio_writer
+    if not writer.enabled:
+        return None, "The local note writer is switched off."
+    problem = _endpoint_problem(writer.endpoint)
+    if problem:
+        return None, problem
+    names, why = _list_models(cfg, http)
+    if names is None:
+        return None, why
+    found = pick_model(names, writer.model_name)
+    if found is None:
+        return None, (
+            f"Ollama is running but has not downloaded the model `{writer.model_name}` "
+            "(`vanilla tools writer install`)."
+        )
+    return found, f"Ollama is running and has the model `{found}`."
+
+
+def check_writer(cfg: VanillaConfig, *, http: HttpFn | None = None) -> tuple[bool, str]:
+    """Is the local writer ready? Returns (ready, one plain sentence). Loads no model."""
+    model, detail = resolve_model(cfg, http=http)
+    return model is not None, detail
+
+
+def writer_ready(cfg: VanillaConfig, *, http: HttpFn | None = None) -> bool:
+    """Switched on, room for it here, and Ollama has the model: Studio should use it."""
+    return cfg.studio_writer.enabled and writer_fits(cfg)[0] and check_writer(cfg, http=http)[0]
+
+
+# --- Installing and starting Ollama -----------------------------------------------------------
+
+
+def find_ollama(system: str | None = None) -> str | None:
+    """The `ollama` command, also where the installer puts it before a new terminal sees it."""
+    found = shutil.which("ollama")
+    if found:
+        return found
+    sysname = system or platform.system()
+    candidates: list[Path] = []
+    if sysname == "Windows":
+        local = os.environ.get("LOCALAPPDATA", "")
+        if local:
+            candidates.append(Path(local) / "Programs" / "Ollama" / "ollama.exe")
+    elif sysname == "Darwin":
+        candidates += [Path("/Applications/Ollama.app/Contents/Resources/ollama"), Path("/usr/local/bin/ollama")]
+    else:
+        candidates += [Path("/usr/local/bin/ollama"), Path("/usr/bin/ollama")]
+    return next((str(c) for c in candidates if c.is_file()), None)
+
+
+def ollama_install_command(system: str | None = None) -> list[str]:
+    sysname = system or platform.system()
+    return list(OLLAMA_INSTALL_WINDOWS if sysname == "Windows" else OLLAMA_INSTALL_POSIX)
+
+
+def _launch_detached(cmd: list[str]) -> bool:
+    try:
+        subprocess.Popen(  # noqa: S603 - the locally found `ollama` binary only
+            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL
+        )
+        return True
+    except OSError:
+        return False
+
+
+def _run_attached(cmd: list[str]) -> int:
+    """Run an installer attached to this terminal, so its progress and any password prompt are visible."""
+    try:
+        return subprocess.run(cmd, check=False).returncode  # noqa: S603 - fixed vendor commands only
+    except OSError:
+        return 127
+
+
+def ensure_writer(
+    cfg: VanillaConfig,
+    *,
+    http: HttpFn | None = None,
+    launch_fn: Callable[[list[str]], bool] | None = None,
+    system: str | None = None,
+) -> tuple[str, str]:
+    """What `vanilla start` shows for the writer: (state, sentence), state ok | starting | missing | optional.
+
+    Starts Ollama in the background when it is installed but not running. Never downloads or
+    installs: "missing" means `vanilla start` should offer `vanilla tools writer install`.
+    Does nothing when `VANILLA_SKIP_LOCAL_WRITER` is set (tests, CI).
+    """
+    if os.environ.get(SKIP_ENV) and http is None:
+        return "optional", f"Not checked ({SKIP_ENV} is set)."
+    writer = cfg.studio_writer
+    if not writer.enabled:
+        return "optional", "Switched off; Studio writes hand-off notes itself. `vanilla tools writer on` turns it on."
+    fits, why = writer_fits(cfg)
+    if not fits:
+        return "optional", why
+    problem = _endpoint_problem(writer.endpoint)
+    if problem:
+        return "optional", problem
+    size = "" if writer.model_chosen_by_owner else " (about 5 GB)"
+    names, _why = _list_models(cfg, http)
+    if names is None:
+        binary = find_ollama(system)
+        if binary is None:
+            return "missing", f"Writes Studio's hand-off notes here. Needs Ollama and the `{writer.model_name}` model{size}."
+        if (launch_fn or _launch_detached)([binary, "serve"]):
+            return "starting", "Starting Ollama in the background. Studio writes notes itself until it is ready."
+        return "optional", "Ollama is installed but could not be started. Studio writes notes itself."
+    model = pick_model(names, writer.model_name)
+    if model is None:
+        return "missing", f"Ollama is running; the `{writer.model_name}` model is not downloaded yet{size}."
+    return "ok", f"Writes hand-off notes with `{model}`."
+
+
+def install_writer(
+    cfg: VanillaConfig,
+    *,
+    http: HttpFn | None = None,
+    run_fn: Callable[[list[str]], int] | None = None,
+    launch_fn: Callable[[list[str]], bool] | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
+    system: str | None = None,
+) -> tuple[bool, str]:
+    """Install Ollama if it is missing, start it, and download the model. Returns (ready, sentence).
+
+    Only ever run after the person said yes. Does nothing when `VANILLA_SKIP_INSTALL=1` (tests, CI).
+    """
+    if os.environ.get("VANILLA_SKIP_INSTALL") == "1" and run_fn is None:
+        return False, "Not installed (VANILLA_SKIP_INSTALL is set)."
+    writer = cfg.studio_writer
+    if not writer.enabled:
+        return False, "The local note writer is switched off. `vanilla tools writer on` turns it on."
+    fits, why = writer_fits(cfg)
+    if not fits:
+        return False, why
+    problem = _endpoint_problem(writer.endpoint)
+    if problem:
+        return False, problem
+    run = run_fn or _run_attached
+    sleep = sleep_fn or time.sleep
+
+    binary = find_ollama(system)
+    if binary is None:
+        run(ollama_install_command(system))
+        binary = find_ollama(system)
+        if binary is None:
+            return False, "Ollama's installer did not finish. Open Vanilla again to retry, or install it from https://ollama.com."
+
+    names, why = _list_models(cfg, http)
+    if names is None:
+        (launch_fn or _launch_detached)([binary, "serve"])
+        waited = 0.0
+        while names is None and waited < SERVER_WAIT_SEC:
+            sleep(1.0)
+            waited += 1.0
+            names, why = _list_models(cfg, http)
+        if names is None:
+            return False, f"Ollama is installed but did not start: {why}"
+
+    if pick_model(names, writer.model_name) is None:
+        if run([binary, "pull", writer.model_name]) != 0:
+            return False, f"Downloading `{writer.model_name}` did not finish. Open Vanilla again to retry."
+    return check_writer(cfg, http=http)
 
 
 def build_writer_messages(
-    *, title: str, focus: str, chat_text: str, earlier_notes: str = ""
+    *, title: str, focus: str, chat_text: str, earlier_notes: str = "", part: str = ""
 ) -> list[dict[str, str]]:
     parts = [tagged("handoff_title", title)]
     if focus.strip():
         parts.append(tagged("handoff_focus", focus))
+    if part:
+        parts.append(tagged("conversation_part", part))
     if earlier_notes.strip():
         parts.append(tagged("earlier_notes", earlier_notes))
     parts.append(tagged("studio_chat", chat_text))
@@ -338,11 +593,12 @@ def _clean_line(text: str) -> str:
     return _LIST_MARKER_RE.sub("", " ".join(text.split()), count=1).strip()
 
 
-def parse_note(raw: str) -> tuple[str, list[str], list[str]]:
+def parse_note(raw: str, *, final: bool = True) -> tuple[str, list[str], list[str]]:
     """Check the model's reply and return (summary, tasks, non_goals). Raises ValueError with a plain reason.
 
     Nothing is trimmed to fit: a note that breaks a limit is refused, because a sentence cut in
-    half would reach the build team looking complete.
+    half would reach the build team looking complete. Between passes (`final=False`) a note may
+    still be empty: the agreement may come in a later part of the chat.
     """
     try:
         data = json.loads(raw)
@@ -356,7 +612,7 @@ def parse_note(raw: str) -> tuple[str, list[str], list[str]]:
         raise ValueError("the summary is missing")
     # One paragraph of plain text: a heading smuggled into the summary cannot add a section to the note.
     summary = " ".join(line.strip().lstrip("#").strip() for line in summary_raw.splitlines() if line.strip())
-    if not summary:
+    if not summary and final:
         raise ValueError("the summary is empty")
     if len(summary) > MAX_SUMMARY_CHARS:
         raise ValueError(f"the summary is longer than {MAX_SUMMARY_CHARS} characters")
@@ -373,7 +629,7 @@ def parse_note(raw: str) -> tuple[str, list[str], list[str]]:
         return cleaned
 
     tasks = _items("tasks", most=MAX_TASKS, longest=MAX_TASK_CHARS, what="tasks")
-    if not tasks:
+    if not tasks and final:
         raise ValueError("it found nothing agreed to build")
     non_goals = _items("non_goals", most=MAX_NON_GOALS, longest=MAX_NON_GOAL_CHARS, what="non-goals")
     return summary, tasks, non_goals
@@ -402,6 +658,46 @@ def load_draft(draft_id: str, *, home: Path | None = None) -> Draft | None:
 def discard_draft(draft_id: str, *, home: Path | None = None) -> None:
     if _DRAFT_ID_RE.match(draft_id or ""):
         (drafts_dir(home) / f"{draft_id}.json").unlink(missing_ok=True)
+
+
+def _ask_model(
+    cfg: VanillaConfig, model: str, messages: list[dict[str, str]], *, http: HttpFn | None
+) -> tuple[str, str]:
+    """One pass: (the model's reply text, "") or ("", one plain sentence saying what went wrong)."""
+    writer = cfg.studio_writer
+    prompt_tokens = estimate_tokens("".join(m["content"] for m in messages))
+    # Ask only for the room this pass needs: less memory than the whole window.
+    num_ctx = min(writer.context_window_tokens, -(-(prompt_tokens + OUTPUT_RESERVE_TOKENS) // 1024) * 1024)
+    body = {
+        "model": model,
+        "messages": messages,
+        "stream": False,
+        "format": NOTE_SCHEMA,
+        "options": {"num_ctx": num_ctx, "temperature": 0},
+        # A note is written now and then, so hand the memory straight back: on a computer whose
+        # memory is shared with everything else, a model left loaded slows the rest down.
+        "keep_alive": 0,
+    }
+    base = writer.endpoint.rstrip("/")
+    try:
+        status, raw = (http or _http)(f"{base}/api/chat", body, REQUEST_TIMEOUT_SEC)
+    except OSError as exc:
+        return "", f"The local model did not answer; is Ollama running? ({exc})"
+    if status != 200:
+        detail = _error_text(raw)
+        return "", f"Ollama answered with an error (HTTP {status}{': ' + detail if detail else ''})."
+    try:
+        reply = json.loads(raw)
+    except ValueError:
+        reply = None
+    if not isinstance(reply, dict) or not isinstance(reply.get("message"), dict):
+        return "", "The local model's answer could not be read."
+    if reply.get("done") is not True or reply.get("done_reason", "stop") != "stop":
+        return "", "The local model stopped before finishing the note."
+    used = reply.get("prompt_eval_count")
+    if isinstance(used, int) and used >= num_ctx * FULL_CONTEXT_RATIO:
+        return "", "The chat filled the local model's reading limit, so part of it may have been cut off."
+    return str(reply["message"].get("content", "")), ""
 
 
 def draft_handoff(
@@ -433,60 +729,49 @@ def draft_handoff(
     if not any(speaker == "USER" for speaker, _ in turns):
         return DraftResult(False, "The saved copy of this chat could not be found or read.")
 
-    earlier_notes = ""
+    model, why = resolve_model(cfg, http=http)
+    if model is None:
+        return DraftResult(False, why)
+
+    notes = ""
     capsule = session.get("capsule_path", "")
     if capsule:
         try:
-            earlier_notes = Path(capsule).read_text(encoding="utf-8", errors="replace")
+            notes = Path(capsule).read_text(encoding="utf-8", errors="replace")
         except OSError:
-            earlier_notes = ""
+            notes = ""
 
-    chat_text = render_chat(turns)
-    budget = chat_budget_chars(writer.context_tokens)
-    size = len(chat_text) + len(earlier_notes)
-    if size > budget:
+    # Each pass fills at most the high mark of the model's window: instructions, the note so far
+    # and one part of the chat. The rest of the window is left free for the note it writes.
+    note_room = max(estimate_tokens(" " * MAX_NOTE_CHARS), estimate_tokens(notes))
+    fixed = estimate_tokens(WRITER_INSTRUCTIONS + title + focus) + INSTRUCTION_TOKENS
+    chunk_chars = (pass_budget_tokens(cfg) - fixed - note_room) * CHARS_PER_TOKEN
+    if chunk_chars < MIN_CHUNK_CHARS:
+        return DraftResult(False, "The local model's reading limit is set too small to read the chat.")
+    chunks = split_chat(turns, chunk_chars)
+    if len(chunks) > MAX_PASSES:
         return DraftResult(
             False,
-            f"The chat is too long for the local model to read in one go (about {size:,} characters; "
-            f"it is set to take {budget:,}).",
+            f"The chat is too long for the local model (it would take {len(chunks)} passes; the limit is {MAX_PASSES}).",
         )
 
-    body = {
-        "model": writer.model.strip(),
-        "messages": build_writer_messages(
-            title=title, focus=focus, chat_text=chat_text, earlier_notes=earlier_notes
-        ),
-        "stream": False,
-        "format": NOTE_SCHEMA,
-        "options": {"num_ctx": writer.context_tokens, "temperature": 0},
-        # A note is written now and then, so hand the memory straight back: on a computer whose
-        # memory is shared with everything else, a model left loaded slows the rest down.
-        "keep_alive": 0,
-    }
-    base = writer.endpoint.rstrip("/")
-    try:
-        status, raw = (http or _http)(f"{base}/api/chat", body, REQUEST_TIMEOUT_SEC)
-    except OSError as exc:
-        return DraftResult(False, f"The local model did not answer; is Ollama running? ({exc})")
-    if status != 200:
-        detail = _error_text(raw)
-        return DraftResult(False, f"Ollama answered with an error (HTTP {status}{': ' + detail if detail else ''}).")
-    try:
-        reply = json.loads(raw)
-    except ValueError:
-        reply = None
-    if not isinstance(reply, dict) or not isinstance(reply.get("message"), dict):
-        return DraftResult(False, "The local model's answer could not be read.")
-    if reply.get("done") is not True or reply.get("done_reason", "stop") != "stop":
-        return DraftResult(False, "The local model stopped before finishing the note.")
-    prompt_tokens = reply.get("prompt_eval_count")
-    if isinstance(prompt_tokens, int) and prompt_tokens >= writer.context_tokens * FULL_CONTEXT_RATIO:
-        return DraftResult(False, "The chat filled the local model's reading limit, so part of it may have been cut off.")
-
-    try:
-        summary, tasks, non_goals = parse_note(str(reply["message"].get("content", "")))
-    except ValueError as exc:
-        return DraftResult(False, f"The local model's note was not usable: {exc}.")
+    summary, tasks, non_goals = "", [], []
+    for index, chunk in enumerate(chunks, start=1):
+        messages = build_writer_messages(
+            title=title,
+            focus=focus,
+            chat_text=chunk,
+            earlier_notes=notes,
+            part=f"Part {index} of {len(chunks)}" if len(chunks) > 1 else "",
+        )
+        reply_text, problem = _ask_model(cfg, model, messages, http=http)
+        if problem:
+            return DraftResult(False, problem)
+        try:
+            summary, tasks, non_goals = parse_note(reply_text, final=index == len(chunks))
+        except ValueError as exc:
+            return DraftResult(False, f"The local model's note was not usable: {exc}.")
+        notes = render_note(summary, tasks, non_goals)
 
     clean_slug = re.sub(r"[^a-z0-9-]+", "-", slug.lower()).strip("-") or "change"
     clean_slug = re.sub(r"-{2,}", "-", clean_slug)
@@ -504,7 +789,7 @@ def draft_handoff(
         summary=summary,
         tasks=tasks,
         non_goals=non_goals,
-        written_by=f"local:{writer.model.strip()}",
+        written_by=f"local:{model}",
         created_at=str(clock_now()["local_iso"]),
     )
     (folder / f"{draft.draft_id}.json").write_text(

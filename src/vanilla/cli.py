@@ -90,6 +90,8 @@ from vanilla.local_runners import (
     sync_runners_with_throttle,
     write_runners_compose,
 )
+from vanilla.local_writer import ensure_writer, install_writer
+from vanilla.local_writer import resolve_model as resolve_writer_model
 from vanilla.managed_librarian import checkout_dir as managed_librarian_checkout
 from vanilla.managed_librarian import collection_name as managed_collection_name
 from vanilla.managed_librarian import default_repo_url as default_librarian_repo_url
@@ -384,6 +386,16 @@ def cmd_start(
     if cfg.managed_librarian.enabled and cfg.managed_librarian.autostart:
         lib_state, lib_sentence = ensure_librarian_server_running(cfg)
         checks.append(StartCheck("Librarian", lib_state, lib_sentence))
+    # The local note writer: Ollama is started when it is installed; installing it waits for the yes below.
+    writer_state, writer_sentence = ensure_writer(cfg)
+    checks.append(
+        StartCheck(
+            "Note writer",
+            writer_state,
+            writer_sentence,
+            install=[sys.executable, "-m", "vanilla.cli", "tools", "writer", "install"] if writer_state == "missing" else [],
+        )
+    )
     table = Table(show_header=False, box=None, padding=(0, 1))
     for item in checks:
         table.add_row(item.name, badges[item.state], item.detail + (f"  →  {item.fix}" if item.fix else ""))
@@ -2219,6 +2231,32 @@ def cmd_tools_librarian(
         console.print(f"[green]Librarian mode set to `{mode}`.[/green]")
     state, detail = describe_librarian(cfg)
     console.print(f"{_LIBRARIAN_BADGES[state]}  {detail}")
+
+
+@tools_app.command("writer")
+def cmd_tools_writer(
+    action: str | None = typer.Argument(
+        None,
+        help="`install` (Ollama and the model, on this computer), `on` or `off`. Omit to see whether it is ready.",
+    ),
+) -> None:
+    """The local model that writes Studio's hand-off notes: see whether it is ready, install it, or switch it on or off."""
+    cfg = load_config()
+    if action in ("on", "off"):
+        cfg.studio_writer.enabled = action == "on"
+        save_config(cfg)
+        console.print(f"[green]Local note writer switched {action}.[/green]")
+    elif action == "install":
+        ready, detail = install_writer(cfg)
+        console.print(("[green]Ready.[/green] " if ready else "[red]Not ready.[/red] ") + detail)
+        if not ready:
+            raise typer.Exit(code=1)
+        return
+    elif action is not None:
+        console.print("[red]Choose one of: install, on, off.[/red]")
+        raise typer.Exit(code=1)
+    model, detail = resolve_writer_model(cfg)
+    console.print(("[green]ready[/green]  " if model else "[yellow]not ready[/yellow]  ") + detail)
 
 
 @tools_app.command("refresh")

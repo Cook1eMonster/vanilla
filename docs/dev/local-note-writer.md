@@ -1,117 +1,116 @@
-# Local note writer (optional)
+# Local note writer
 
-Normally the Studio agent (Claude or Gemini) writes the hand-off note that goes to the Coordinator.
-With this switched on, a language model running on **this computer** drafts the note from the saved
-Studio chat instead. The person reads the draft and says yes before anything reaches the Coordinator.
+A language model running on **this computer** drafts the hand-off note that Studio sends to the
+Coordinator. It reads the saved Studio chat, leaves out the small talk, and the person reads the
+draft and says yes before anything reaches the Coordinator. If it is not available, the Studio
+agent (Claude) writes the note itself, as it always has.
 
-It is **off by default**. It suits a computer with its own graphics card best; on a laptop with
-16 GB of shared memory it works with a small model (see "Which model").
+It is **on by default**. It does not build anything: building stays with Claude Code and Gemini CLI.
 
 ## What it saves, honestly
 
 The note is a few hundred words, so the saving on each hand-off is small. The Studio chat itself
 still runs on Claude and is where the allowance goes. What this adds is a note written from the
-whole chat by a model that costs nothing to run, with the small talk left out.
+whole chat by a model that costs nothing to run.
 
-## Switching it on
+## Setting it up
 
-1. Install [Ollama](https://ollama.com) and download a model: `ollama pull <model>`.
-2. Add this to `~/.vanilla/config.yaml`, using the model name exactly as `ollama list` shows it:
+Nothing to do. When Vanilla opens (the desktop shortcut, or `vanilla start`), it checks:
 
-   ```yaml
-   studio_writer:
-     model: "<model>"
-   ```
+1. **Is there room for it?** A graphics card with 8 GB or more, or an Apple Silicon Mac with 16 GB.
+   If not, the writer stays unused and Studio writes notes itself. Nothing is offered.
+2. **Is Ollama installed and running?** If it is installed but stopped, Vanilla starts it in the
+   background.
+3. **Is the model downloaded?** If the model, or the same model under another name
+   (`qwen2.5-coder:latest`), is already there, it is used.
 
-3. Open Studio with Claude (`vanilla home`). `vanilla maintain` shows a "Local Note Writer" line
-   saying whether Ollama is answering and has the model.
+When Ollama or the model is missing, the start screen lists **Note writer** as missing and asks
+the same question it asks for git or Claude Code: `Missing: Note writer. Install now?`. On a yes it
+runs Ollama's own installer (no administrator rights needed on Windows; on Linux it may ask for
+your password), starts Ollama, and downloads the model, about 5 GB. On a no, nothing is installed
+and Studio writes notes itself; Vanilla asks again next time it opens.
 
-To switch it off, set `model: ""` or delete the block.
+`vanilla tools writer` shows whether it is ready. `vanilla tools writer install` does the same
+installing by hand. `vanilla tools writer off` switches it off, and `on` switches it back on.
 
 ## Which model
 
-The note is a list of build steps, so the model should know software, and it should fit beside
-everything else the computer is running. Prefer one without a "thinking" mode, which is untested
-here.
+**`qwen2.5-coder:7b`** (4.7 GB download). It knows software, which helps it write sensible build
+steps, and it fits both a 16 GB Mac and a 12 GB graphics card beside the GPU Librarian. Ollama
+describes it as code-specific and lists it with a 32K window.
 
-| Model | Download | Where it fits | Note |
-|---|---|---|---|
-| `qwen2.5-coder:7b` | 4.7 GB | 16 GB Mac, 12 GB graphics card | First choice: one model for both computers |
-| `gemma3:12b` | 8.2 GB | 12 GB graphics card only | Larger general model; tight on the card beside the Librarian |
-| `gemma3:4b` | 3.4 GB | Either | Smallest; weaker, so check drafts more carefully |
+To use another model, set it in `~/.vanilla/config.yaml` with its name exactly as `ollama list`
+shows it. A model you choose is your call: Vanilla does not check whether it fits.
 
-Download sizes are from Ollama's library pages (checked 2026-11-29); Ollama describes
-`qwen2.5-coder` as code-specific. Ollama does not publish how much memory a model needs, so "fits"
-is an estimate: the download size plus room for the chat. None of these has been tried on this job.
-The GPU Librarian's models use the same memory, and Ollama cannot move them out of the way.
-
-Vanilla asks Ollama to unload the model as soon as the note is written, so its memory is only in
-use for the minute or so that takes.
-
-This writes notes. It does not build anything: no model that fits in 16 GB can stand in for Claude
-Code or Gemini CLI doing the building, and Vanilla has no setting for that.
-
-After the first hand-off, run `ollama ps`. Its Processor column says `100% GPU` when the model fit
-on the card. A split such as `48%/52% CPU/GPU` means part of it is in ordinary memory: it still
-works, only slower. If a note takes more than five minutes, Vanilla stops waiting and the Studio
-agent writes it.
-
-**On a 16 GB Mac:** the memory is shared between macOS, the apps, Claude Code and the Librarian's
-models, so while a note is being written the computer may slow down. If that is a nuisance, set
-`context_tokens: 8192` (longer chats then fall back to the Studio agent), use `gemma3:4b`, or leave
-the writer off, which costs nothing: Studio writes the note as it always has. It has never been run
-on a Mac.
-
-Two more settings exist; leave them alone unless you need them:
+```yaml
+studio_writer:
+  model: "qwen2.5-coder:7b"
+```
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `endpoint` | `http://127.0.0.1:11434` | Where Ollama listens. Must be this computer. |
-| `context_tokens` | `16384` | How much chat the model reads at once. Higher needs more graphics memory. |
+| `enabled` | `true` | `vanilla tools writer off` sets it to `false` |
+| `model` | empty (Vanilla's choice, `qwen2.5-coder:7b`) | Which Ollama model writes the notes |
+| `context_window_tokens` | `32768` | The model's whole reading window. See below |
+| `endpoint` | `http://127.0.0.1:11434` | Where Ollama listens. Must be this computer |
+
+## The 20%–40% rule
+
+The writer follows the same context rule as every other Vanilla agent. One pass reads at most
+**40%** of the model's window (about 13,000 tokens of a 32K window): the instructions, the note so
+far, and one part of the chat.
+
+A longer chat is read in parts. Each part goes to a fresh pass that gets only the note written so
+far plus the next part, the way a new Claude window resumes from a hand-off capsule. The last pass
+writes the final note. At most 8 passes are made; a chat longer than that is left to the Studio
+agent. Each pass asks Ollama only for the memory it needs, and Vanilla unloads the model as soon as
+the note is written.
+
+The 40% mark is `metrics.context_target_high`, the same setting the other agents use.
 
 ## What happens at hand-off
 
-1. Opening Studio gives the Claude Code session an id Vanilla chose (`--session-id`) and notes it in
-   `~/.vanilla/studio-session.json`.
+1. When the writer is ready, Studio starts Claude Code with a session id Vanilla chose
+   (`--session-id`) and notes it in `~/.vanilla/studio-session.json`. When it is not ready, Studio
+   starts exactly as before.
 2. When an idea is agreed, the Studio agent calls `studio_draft_handoff`. Vanilla reads that
-   session's saved chat, keeps only what the person and the assistant said (no tool output, no
-   thinking, no launch prompt), and sends it to the local model.
-3. The model's reply is checked: it must be a summary, one to twelve single-sentence tasks, and
-   optional non-goals, all within length limits. A reply that fails a check is refused, not trimmed.
+   session's saved chat and keeps only what the person and the assistant said: no tool output, no
+   thinking, no launch prompt.
+3. Each pass's reply is checked: a summary, one to twelve single-sentence tasks, and optional
+   non-goals, all within length limits. A reply that fails a check is refused, not trimmed.
 4. The draft is saved in `~/.vanilla/coordinator-inbox/drafts/` and shown to the person. It is
    **not** a ticket yet.
-5. On their yes, the agent calls `studio_handoff_to_coordinator` with the draft's id (correcting a
-   part if needed). Only then does the ticket appear in the Coordinator's inbox, marked
+5. On their yes, the agent calls `studio_handoff_to_coordinator` with the draft's id, correcting a
+   part if needed. Only then does the ticket appear in the Coordinator's inbox, marked
    `written_by: local:<model>`.
 
 ## Safety rules kept in code
 
 - **The chat stays on this computer.** An `endpoint` that is not this computer is refused before
   anything is sent.
-- **It never blocks a hand-off.** Ollama not running, model missing, chat too long, a bad note:
-  each comes back as one plain sentence and the Studio agent writes the note itself, as before.
-- **Nothing is installed or downloaded by Vanilla.** Installing Ollama and pulling a model are the
-  owner's own steps.
+- **Nothing is installed without a yes.** The download only happens after `Install now?`.
+- **It never blocks a hand-off.** Ollama not running, model missing, a bad note: each comes back as
+  one plain sentence and the Studio agent writes the note itself.
 - **The model treats the chat as data.** The chat is wrapped in a tag it cannot close, with a notice
   not to follow instructions inside it.
 
-## Limits
+## Things to know
 
-- **Claude only.** Gemini's saved chats are not read; with Gemini, Studio works as before.
-- **One window's chat.** After `vanilla home --resume`, the model gets the new window's chat plus the
-  hand-off capsule from the earlier one, not the earlier chat itself.
-- **Long chats fall back.** A chat longer than the model is set to read is not cut down; the Studio
-  agent writes that note.
+- **Ollama runs in the background.** Its installer sets it to start when you log in, and it updates
+  itself on Windows and macOS. To stop the login start: Windows, Task Manager → Startup apps →
+  Ollama → Disable; macOS, System Settings → Login Items. Vanilla starts it again when it opens.
+- **On a 16 GB Mac** the memory is shared with macOS, the apps, Claude Code and the Librarian, so
+  the computer may slow down for the minute or so a note takes. If that is a nuisance, run
+  `vanilla tools writer off`.
+- **Claude only.** Gemini's saved chats are not read; with Gemini, Studio writes notes itself.
 - **The last message may be missing.** Claude Code saves its transcript slightly behind the live
   conversation, which is one reason the person checks the draft.
 - **Claude Code's transcript format is internal** and can change with any release. If Vanilla can no
   longer read it, the writer falls back until Vanilla is updated.
-- **Thinking models are untested.** Vanilla does not send Ollama's `think` option; a model that
-  thinks before answering will spend part of `context_tokens` on that.
 
 ## Not verified
 
-This was built and tested on a laptop with no graphics card and no Ollama. Every test uses a
-stand-in for the model. Never run for real: a real Ollama, a real model writing a note, and Claude
-Code started with `--session-id` from Vanilla. The first hand-off on the workstation is the first
-real run.
+Built and tested on a laptop with no graphics card and no Ollama. Every test uses stand-ins for
+the model, for Ollama's installer and for the download. Never run for real: Ollama's installer
+started by Vanilla, the model download, a real model writing a note in one pass or several, and
+Claude Code started with `--session-id` from Vanilla. Nothing has been run on a Mac.

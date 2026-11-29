@@ -498,20 +498,30 @@ class ManagedLibrarianConfig(BaseModel):
     autostart: bool = True  # start it in the background whenever Vanilla opens
 
 
-class StudioWriterConfig(BaseModel):
-    """Optional: a language model running on this computer writes Studio's hand-off notes.
+DEFAULT_WRITER_MODEL = "qwen2.5-coder:7b"  # knows software, 4.7 GB: fits a 16 GB Mac and an 8 GB+ graphics card
 
-    Off unless `model` is set. It needs Ollama installed and a model already downloaded that fits
-    in this computer's memory beside everything else. When anything is missing or goes wrong, the
-    Studio agent writes the note itself, exactly as it does with this turned off.
+
+class StudioWriterConfig(BaseModel):
+    """A language model running on this computer writes Studio's hand-off notes.
+
+    On by default. When the computer has room for it (a graphics card with 8 GB or more, or an
+    Apple Silicon Mac with 16 GB), `vanilla start` offers to install Ollama and the model. When
+    anything is missing or goes wrong, the Studio agent writes the note itself, as it always has.
     """
 
-    model: str = ""  # empty = off. An Ollama model name exactly as `ollama list` shows it
+    enabled: bool = True  # `vanilla tools writer off` switches it off
+    model: str = ""  # empty = Vanilla's choice (DEFAULT_WRITER_MODEL). Otherwise a name as `ollama list` shows it
     endpoint: str = "http://127.0.0.1:11434"  # must be this computer: the chat is never sent anywhere else
-    context_tokens: int = Field(default=16384, ge=4096, le=131072)  # how much chat the model reads; more needs more memory
+    # The model's whole reading window. Each pass uses at most 40% of it (the 20%-40% rule);
+    # 32K is what Ollama runs qwen2.5-coder:7b with.
+    context_window_tokens: int = Field(default=32768, ge=8192, le=131072)
 
     @property
-    def enabled(self) -> bool:
+    def model_name(self) -> str:
+        return self.model.strip() or DEFAULT_WRITER_MODEL
+
+    @property
+    def model_chosen_by_owner(self) -> bool:
         return bool(self.model.strip())
 
 

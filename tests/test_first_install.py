@@ -162,7 +162,8 @@ def test_start_offers_to_install_missing_tools_and_never_does_it_unasked(tmp_pat
 
     accepted = runner.invoke(app, ["start"], input="y\n")
     assert accepted.exit_code == 0, accepted.output
-    assert installs == [3] and "AI assistant: installed" in accepted.output
+    # git, AI assistant, Docker and the note writer (not checked under the test safety net).
+    assert installs == [4] and "AI assistant: installed" in accepted.output and "Note writer" in accepted.output
 
     # Nothing missing: no question at all.
     monkeypatch.setattr(cli_module, "check_core_tools", lambda _cfg: [StartCheck("git", "ok", "saves your work")])

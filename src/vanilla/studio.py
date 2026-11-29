@@ -22,7 +22,12 @@ from vanilla.agents.base import AgentRunRequest, RunMode
 from vanilla.agents.registry import get_backend
 from vanilla.config import AgentName, VanillaConfig, vanilla_home
 from vanilla.context_manager import latest_capsule
-from vanilla.local_writer import clear_studio_session, new_session_id, record_studio_session
+from vanilla.local_writer import (
+    clear_studio_session,
+    new_session_id,
+    record_studio_session,
+    writer_ready,
+)
 from vanilla.skills_manager import render_active_skills_block, route_skills_for_task
 from vanilla.tools.clock import clock_now
 
@@ -241,8 +246,9 @@ def start_studio(
 
     cap = latest_capsule("studio", home=home) if resume else None
     # The local note writer reads this window's saved chat, which only Claude Code lets us find
-    # (by choosing the session's id). Off, or with another agent, the launch is unchanged.
-    local_writer = cfg.studio_writer.enabled and agent_name == AgentName.CLAUDE
+    # (by choosing the session's id). Not ready (no Ollama, no model, switched off), or with
+    # another agent, the launch is exactly as before and Studio writes the note itself.
+    local_writer = agent_name == AgentName.CLAUDE and writer_ready(cfg)
     session_id = new_session_id() if local_writer else ""
     req = AgentRunRequest(
         prompt=build_studio_prompt(cfg, topic=topic, capsule_path=cap, local_writer=local_writer),

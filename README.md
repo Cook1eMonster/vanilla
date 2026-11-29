@@ -14,7 +14,7 @@ Vanilla wraps your AI coding agents (`claude`, `gemini`, and Antigravity) around
   - **The Coordinator** — interactive session with a compact `<=100`-line clock-stamped state file, task sizing (20%–40% context window target), collision checks, and weekly read-only Executive Briefs.
 - **Vanilla Studio ("Home Page") + Visual Design Canvas + One-Command `vanilla go`**
   - `vanilla home` opens your creative terminal (keeping the background Coordinator free of brainstorming clutter & context rot) to walk through **Main Goal → Desired Functionalities → Feasibility Reconciliation (`vanilla studio blueprint`) → Interactive Mockups → Kanban Roadmap (`vanilla studio board`) → OpenSpec Handoff**.
-  - **Optional local note writer (off by default)** — on a computer with its own graphics card, a model served by [Ollama](https://ollama.com) on that same computer can draft the OpenSpec hand-off note from the saved Studio chat. You read the draft and say yes before it reaches the Coordinator, the chat never leaves the computer, and if the model is not available Studio writes the note itself as usual. See [docs/dev/local-note-writer.md](docs/dev/local-note-writer.md).
+  - **Local note writer (on by default)** — a model running on your own computer (`qwen2.5-coder:7b` through [Ollama](https://ollama.com)) drafts the OpenSpec hand-off note from the saved Studio chat, reading a long chat in parts that each fill at most 40% of its window. You read the draft and say yes before it reaches the Coordinator, and the chat never leaves the computer. Vanilla offers to install Ollama and the model (about 5 GB) when the computer has room; otherwise Studio writes the note itself. See [docs/dev/local-note-writer.md](docs/dev/local-note-writer.md).
   - **UI Design Inspiration (Max 3 Sites)** — `vanilla design inspire [topic]` recommends Dribbble plus at most 2 topic-matched picks so you never drown in tabs.
   - **Figma-Style Browser Mockups & `01/02/03` Animation Previews** — drop numbered images (`01.png`, `02.png`, `03.png`...) into a folder, describe the motion/effect, and run `vanilla design mockup ... --serve` to open a clickable local browser canvas where you take all the time you need to drag/resize blocks, sketch, drop numbered pins, preview animations, and click **"Save Feedback for Agent"**.
   - **One-Command Build Launch (`vanilla go [--autopilot]`)** — starts the factory from start until an executive decision is required (supervised default), or opt-in `--autopilot` (explicitly marked *not recommended*; Coordinator takes sensible non-destructive product & modern-UI decisions for Swiss-clock reliability, still never spending money or deleting data, and notifies you when done).
@@ -132,6 +132,7 @@ vanilla design feedback home-ui
 vanilla studio blueprint --goal "..." --desired "Feature A" --desired "Feature B" --mvp "Feature A"
 vanilla studio handoff my-feature "My Feature" --summary "..." --task "Task 1" --write-to-repo
 vanilla studio board [--serve]
+vanilla tools writer [install|on|off]
 vanilla go [--dry-run] [--autopilot]
 vanilla coordinator inbox [--status pending]
 vanilla skills list

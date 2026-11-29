@@ -43,7 +43,7 @@ from vanilla.local_runners import (
     sizing_plan_to_dict,
     sync_runners_with_throttle,
 )
-from vanilla.local_writer import discard_draft, draft_handoff, load_draft
+from vanilla.local_writer import discard_draft, draft_handoff, load_draft, writer_fits
 from vanilla.metrics import metrics_db_path, record_tool_call, summarize_metrics
 from vanilla.observer import add_improvement, ledger_db_path, list_improvements, observe_workflow
 from vanilla.ops import inspect_production_ops, run_maintenance_check, setup_ops_service
@@ -652,7 +652,7 @@ def build_mcp_server(
         _track("studio_handoff_to_coordinator", slug, len(tasks), t0)
         return json.dumps(ticket, indent=2)
 
-    if config.studio_writer.enabled:
+    if config.studio_writer.enabled and writer_fits(config)[0]:
 
         @mcp.tool(
             description=(
