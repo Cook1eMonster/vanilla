@@ -9,6 +9,8 @@
 #   --check        only report what is installed and what is missing; change nothing
 #   --yes          do not ask before installing
 #   --dir PATH     where to put Vanilla (default: ~/vanilla)
+#   --dev          developer mode: if Vanilla later fails to start, its shortcut offers to open
+#                  Claude on Vanilla's own code (for whoever maintains Vanilla; off by default)
 
 set -u
 
@@ -16,17 +18,19 @@ REPO_URL="${VANILLA_REPO_URL:-https://github.com/Cook1eMonster/vanilla.git}"
 TARGET="${VANILLA_DIR:-$HOME/vanilla}"
 CHECK_ONLY=0
 ASSUME_YES=0
+DEV_MODE=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) CHECK_ONLY=1 ;;
     --yes | -y) ASSUME_YES=1 ;;
+    --dev) DEV_MODE=1 ;;
     --dir)
       shift
       TARGET="${1:?--dir needs a folder}"
       ;;
     -h | --help)
-      sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -200,6 +204,10 @@ else
 fi
 
 cd "$TARGET" || exit 1
+if [ "$DEV_MODE" -eq 1 ]; then
+  # Written here, as a plain file, so it is in place even if a later step fails.
+  mkdir -p "${VANILLA_HOME:-$HOME/.vanilla}" && : >"${VANILLA_HOME:-$HOME/.vanilla}/dev-mode"
+fi
 say "Installing Vanilla's own packages..."
 uv sync || { say "Vanilla's packages could not be installed."; exit 1; }
 uv run vanilla shortcut || say "The Desktop shortcut could not be created. Run 'uv run vanilla shortcut' in $TARGET later."

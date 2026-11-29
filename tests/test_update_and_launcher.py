@@ -184,7 +184,7 @@ def test_desktop_shortcut_for_mac_windows_and_linux(tmp_path: Path):
     assert mac.name == "Vanilla.command" and mac_text.startswith("#!/bin/bash\n") and "\r" not in mac_text
     assert f"VANILLA_DIR='{root}'" in mac_text  # a folder with spaces is quoted
     assert "uv run vanilla start" in mac_text
-    assert f'[ "$?" -eq {RESTART_EXIT_CODE} ] || break' in mac_text  # reruns itself after an update
+    assert f'if [ "$code" -eq {RESTART_EXIT_CODE} ]; then continue; fi' in mac_text  # reruns itself after an update
     assert 'exec "${SHELL:-/bin/bash}" -i' in mac_text  # leaves a prompt open
     assert "/opt/homebrew/bin" in mac_text  # finds uv on Apple Silicon
 
@@ -192,7 +192,7 @@ def test_desktop_shortcut_for_mac_windows_and_linux(tmp_path: Path):
     win_text = win.read_bytes().decode("utf-8")
     assert win.name == "Vanilla.cmd" and win_text.startswith("@echo off\r\n")
     assert f'cd /d "{root}"' in win_text and "uv run vanilla start" in win_text
-    assert f"if %ERRORLEVEL%=={RESTART_EXIT_CODE} goto again" in win_text and "cmd /k" in win_text
+    assert f'if "%CODE%"=="{RESTART_EXIT_CODE}" goto again' in win_text and "cmd /k" in win_text
 
     linux = create_desktop_shortcut(root, desktop=tmp_path / "linux-desktop", system="Linux", home=tmp_path / "vhome")
     assert linux.name == "vanilla.desktop" and "Terminal=true" in linux.read_text(encoding="utf-8")
@@ -200,7 +200,7 @@ def test_desktop_shortcut_for_mac_windows_and_linux(tmp_path: Path):
 
     # A quote in the folder name cannot break out of the script's quoting.
     assert "'\"'\"'" in render_posix_launcher(Path("/Users/o'brien/vanilla"))
-    assert render_windows_launcher(root).count("uv run vanilla start") == 1
+    assert render_windows_launcher(root).count("\r\nuv run vanilla start\r\n") == 1
 
 
 def test_start_and_update_commands(tmp_path: Path, monkeypatch):

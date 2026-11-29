@@ -185,29 +185,90 @@ def _sh_quote(path: Path | str) -> str:
     return "'" + str(path).replace("'", "'\"'\"'") + "'"
 
 
+DEV_MODE_FILENAME = "dev-mode"
+HANDOFF_DOC = "docs/dev/mac-first-run.md"
+# Passed to Claude on one command line by both launchers: no quotes, %, &, <, >, | or parentheses.
+REPAIR_PROMPT = (
+    "Vanilla failed to start on this computer with exit code {code}. "
+    f"Read {HANDOFF_DOC} for background. Then run uv run vanilla start yourself to see the error, "
+    "find the cause, and fix it on a new branch with a pull request. Do not push to main."
+)
+ASK_FOR_HELP = "Send a photo of the messages above to whoever looks after Vanilla for you."
+
+
+def dev_mode_marker(home: Path | None = None) -> Path:
+    """The file whose presence turns developer mode on. The launcher scripts look for it themselves,
+    so the choice still applies when Vanilla is too broken to run."""
+    return (home or vanilla_home()) / DEV_MODE_FILENAME
+
+
+def is_dev_mode(home: Path | None = None) -> bool:
+    return dev_mode_marker(home).is_file()
+
+
+def set_dev_mode(enabled: bool, home: Path | None = None) -> Path:
+    marker = dev_mode_marker(home)
+    if enabled:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(
+            "Developer mode: when Vanilla fails to start, its Desktop shortcut offers to open Claude on\n"
+            "Vanilla's own code. Delete this file, or run `vanilla shortcut --no-dev`, to turn it off.\n",
+            encoding="utf-8",
+        )
+    else:
+        marker.unlink(missing_ok=True)
+    return marker
+
+
 def render_posix_launcher(root: Path) -> str:
-    """Bash launcher for macOS (`.command`) and Linux."""
+    """Bash launcher for macOS (`.command`) and Linux.
+
+    If `vanilla start` fails, the window stays open and says so. In developer mode it also offers
+    to open Claude on Vanilla's own folder; that offer lives here, in the script, so it still
+    works when Vanilla itself does not.
+    """
+    repair = REPAIR_PROMPT.format(code="$code")
     return "\n".join(
         [
             "#!/bin/bash",
             "# Vanilla launcher — created by `vanilla shortcut`. Safe to delete; run that command to recreate it.",
             'export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"',
             f"VANILLA_DIR={_sh_quote(root)}",
+            'VANILLA_STATE="${VANILLA_HOME:-$HOME/.vanilla}"',
             'cd "$VANILLA_DIR" || { echo "Vanilla folder not found: $VANILLA_DIR"; read -r -p "Press Enter to close." _; exit 1; }',
             "if ! command -v uv >/dev/null 2>&1; then",
             '  echo "uv is not installed yet. Install it from https://docs.astral.sh/uv/ and open Vanilla again."',
             '  read -r -p "Press Enter to close." _',
             "  exit 1",
             "fi",
-            "# `vanilla start` exits with a special code after an update: run it again with the new version.",
+            "started=0",
             "while true; do",
             "  uv run vanilla start",
-            f'  [ "$?" -eq {RESTART_EXIT_CODE} ] || break',
+            "  code=$?",
+            "  # A special code after an update: run it again with the new version.",
+            f'  if [ "$code" -eq {RESTART_EXIT_CODE} ]; then continue; fi',
+            '  if [ "$code" -eq 0 ]; then started=1; break; fi',
+            "  echo",
+            '  echo "Vanilla could not start (code $code)."',
+            f'  if [ -f "$VANILLA_STATE/{DEV_MODE_FILENAME}" ] && command -v claude >/dev/null 2>&1; then',
+            "    printf 'Open Claude to look at it? [y/N] '",
+            '    read -r answer || answer=""',
+            '    case "$answer" in',
+            "      y | Y | yes | YES)",
+            f'        claude "{repair}"',
+            '        echo "Trying to start Vanilla again..."',
+            "        continue",
+            "        ;;",
+            "    esac",
+            "  else",
+            f'    echo "{ASK_FOR_HELP}"',
+            "  fi",
+            "  break",
             "done",
             'export PATH="$VANILLA_DIR/.venv/bin:$PATH"',
             'cd "$HOME" || true',
             "echo",
-            'echo "Type  vanilla  and press Enter to see everything you can do."',
+            'if [ "$started" -eq 1 ]; then echo "Type  vanilla  and press Enter to see everything you can do."; fi',
             'exec "${SHELL:-/bin/bash}" -i',
             "",
         ]
@@ -215,7 +276,8 @@ def render_posix_launcher(root: Path) -> str:
 
 
 def render_windows_launcher(root: Path) -> str:
-    """Batch launcher for Windows (`.cmd`)."""
+    """Batch launcher for Windows (`.cmd`). Same behaviour as the bash launcher."""
+    repair = REPAIR_PROMPT.format(code="%CODE%")
     return "\r\n".join(
         [
             "@echo off",
@@ -223,10 +285,32 @@ def render_windows_launcher(root: Path) -> str:
             "title Vanilla",
             f'cd /d "{root}" || (echo Vanilla folder not found: {root} & pause & exit /b 1)',
             "where uv >nul 2>nul || (echo uv is not installed yet. Install it from https://docs.astral.sh/uv/ and open Vanilla again. & pause & exit /b 1)",
-            "rem `vanilla start` exits with a special code after an update: run it again with the new version.",
+            f'set "DEVMARK=%USERPROFILE%\\.vanilla\\{DEV_MODE_FILENAME}"',
+            f'if defined VANILLA_HOME set "DEVMARK=%VANILLA_HOME%\\{DEV_MODE_FILENAME}"',
             ":again",
             "uv run vanilla start",
-            f"if %ERRORLEVEL%=={RESTART_EXIT_CODE} goto again",
+            'set "CODE=%ERRORLEVEL%"',
+            "rem A special code after an update: run it again with the new version.",
+            f'if "%CODE%"=="{RESTART_EXIT_CODE}" goto again',
+            'if "%CODE%"=="0" goto ready',
+            "echo.",
+            "echo Vanilla could not start, code %CODE%.",
+            'if not exist "%DEVMARK%" goto nohelp',
+            "where claude >nul 2>nul || goto nohelp",
+            'set "ANSWER="',
+            "set /p ANSWER=Open Claude to look at it? [y/N] ",
+            'if /i not "%ANSWER%"=="y" goto failed',
+            f'claude "{repair}"',
+            "echo Trying to start Vanilla again...",
+            "goto again",
+            ":nohelp",
+            f"echo {ASK_FOR_HELP}",
+            ":failed",
+            f'set "PATH={root}\\.venv\\Scripts;%PATH%"',
+            'cd /d "%USERPROFILE%"',
+            "cmd /k",
+            "goto :eof",
+            ":ready",
             f'set "PATH={root}\\.venv\\Scripts;%PATH%"',
             'cd /d "%USERPROFILE%"',
             "echo.",

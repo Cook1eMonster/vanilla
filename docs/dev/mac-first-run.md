@@ -32,7 +32,19 @@ If Vanilla is not on this Mac yet, the owner runs the one-step installer in Term
 bash <(curl -fsSL https://raw.githubusercontent.com/Cook1eMonster/vanilla/main/install.sh)
 ```
 
+Add `--dev` to the end of that line on a computer used to work on Vanilla itself (see "Developer mode" below).
+
 It checks for git, uv, Claude Code and `gh`, installs what is missing after a yes, clones Vanilla and creates the Desktop shortcut. **This script has never installed anything on a real Mac either**: only its syntax and its report-only mode are exercised, by the test suite on GitHub's macOS and Linux machines. If it fails, that is the first thing to fix (`install.sh` in the repository root; `--check` reports without changing anything).
+
+## Developer mode
+
+When `vanilla start` fails, the Desktop shortcut says so and keeps its window open. In developer mode it also asks "Open Claude to look at it?" and, on yes, starts Claude in the Vanilla folder with a prompt that points at this file; when that session ends, it tries to start Vanilla again. The offer is part of the shortcut script itself, so it works even when Vanilla cannot run.
+
+- Turn it on: `uv run vanilla shortcut --dev`, or install with `--dev`, or simply create the empty file `~/.vanilla/dev-mode`.
+- Turn it off: `uv run vanilla shortcut --no-dev`, or delete that file.
+- A shortcut created before this feature existed does not have the offer: run `uv run vanilla shortcut` once to recreate it.
+
+It is off by default, and should stay off on the computers of people who only use Vanilla: a fix made in place leaves the copy with local changes, and `vanilla update` then refuses to update it until they are published or undone. If you arrived here through that offer, the failing command is `uv run vanilla start`; work on a new branch as the rules below say.
 
 ## Before you start, check
 
