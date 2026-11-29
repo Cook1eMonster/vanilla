@@ -44,8 +44,9 @@ Or during `vanilla onboard`, type **`? what is sentry`** at any prompt.
    - Use **Antigravity** alongside Claude & Gemini: Vanilla generates `~/.vanilla/generated/ANTIGRAVITY.md` and `antigravity-mcp.json`.
 
 3. **Keep your computer & app healthy without becoming a DevOps engineer:**
-   - **One-command hardware & software upkeep:**
+   - **One-command hardware benchmark, safety & software upkeep:**
      ```bash
+     vanilla benchmark --save    # test your CPU/GPU/disk speed & pick the sharpest Librarian stack
      vanilla maintain            # check disk, RAM, GPU, Docker, CLIs, Librarian shelves
      vanilla maintain --apply    # safely refresh indexes and reference shelves
      ```

@@ -206,8 +206,14 @@ def compute_hardware_recommendations(
     return max_lanes, test_workers, device
 
 
-def discover_hardware(target_path: Path | None = None) -> HardwareProfile:
-    """Perform full read-only hardware discovery (CPU, GPU, RAM, Disk) and sizing."""
+def discover_hardware(
+    target_path: Path | None = None,
+    *,
+    run_benchmark: bool = True,
+) -> HardwareProfile:
+    """Perform full read-only hardware discovery (CPU, GPU, RAM, Disk), sizing, and Librarian benchmark."""
+    from vanilla.benchmark import run_librarian_benchmark
+
     cpu_model = _detect_cpu_model()
     physical = psutil.cpu_count(logical=False) or 1
     logical = psutil.cpu_count(logical=True) or physical
@@ -225,7 +231,7 @@ def discover_hardware(target_path: Path | None = None) -> HardwareProfile:
         physical, logical, ram_total_gb, gpus
     )
 
-    return HardwareProfile(
+    hw = HardwareProfile(
         cpu_model=cpu_model,
         cpu_physical_cores=physical,
         cpu_logical_cores=logical,
@@ -238,6 +244,15 @@ def discover_hardware(target_path: Path | None = None) -> HardwareProfile:
         recommended_test_workers=test_workers,
         recommended_librarian_device=device,  # type: ignore[arg-type]
     )
+    if run_benchmark:
+        from vanilla.config import vanilla_home
+
+        lib_anchor = vanilla_home()
+        lib_anchor.mkdir(parents=True, exist_ok=True)
+        bench = run_librarian_benchmark(hw, work_anchor=lib_anchor)
+        hw.benchmark = bench
+        hw.recommended_librarian_profile = bench.recommended_profile
+    return hw
 
 
 @dataclass

@@ -168,6 +168,29 @@ class GpuInfo(BaseModel):
     power_limit_w: float | None = None
 
 
+class LibrarianProfile(StrEnum):
+    """Benchmark-selected Librarian stack maximizing token efficiency & output quality without degrading host performance."""
+
+    HYBRID_GPU_FULL = "hybrid-gpu-full"      # CUDA/MPS: FTS5 + semantic chunking + dense vectors + reranking
+    HYBRID_CPU_LIGHT = "hybrid-cpu-light"    # Fast CPU: FTS5 + AST semantic chunking + lightweight quantized ONNX vectors
+    FTS5_SYMBOL_EXACT = "fts5-symbol-exact"  # Lean/tight HW: zero-GPU SQLite FTS5 + exact symbol outlines + git co-change
+
+
+class LibrarianBenchmarkResult(BaseModel):
+    measured_at: str = ""
+    fts5_index_ms: float = 0.0
+    fts5_query_ms: float = 0.0
+    vector_backend: str = "python-cpu"  # torch-cuda | torch-mps | numpy-cpu | python-cpu
+    vector_rank_ms: float = 0.0         # estimated ms to score 2,000 x 384-dim vectors
+    vectors_per_sec: int = 0
+    disk_io_mb_s: float = 0.0
+    recommended_profile: LibrarianProfile = LibrarianProfile.FTS5_SYMBOL_EXACT
+    semantic_chunking_feasible: bool = False
+    dense_vectors_feasible: bool = False
+    gpu_accelerated: bool = False
+    rationale: str = ""
+
+
 class HardwareProfile(BaseModel):
     cpu_model: str = "unknown"
     cpu_physical_cores: int = 1
@@ -180,6 +203,8 @@ class HardwareProfile(BaseModel):
     recommended_max_lanes: int = 1
     recommended_test_workers: int = 2
     recommended_librarian_device: Literal["cuda", "mps", "cpu"] = "cpu"
+    recommended_librarian_profile: LibrarianProfile = LibrarianProfile.FTS5_SYMBOL_EXACT
+    benchmark: LibrarianBenchmarkResult | None = None
 
 
 class ToolAvailability(BaseModel):

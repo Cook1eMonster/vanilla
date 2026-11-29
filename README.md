@@ -69,7 +69,7 @@ Vanilla uses a compiled LangGraph `StateGraph` with SQLite checkpointing (`~/.va
 **Phase 2 — AI-Superpowered Conversational Onboarding (level-adapted to `noob`/`normal`/`pro`; type `? <question>` anytime):**
 4. **`welcome_and_overview`** — Concise tour of the four pillars + CEO + your first goals & approval boundaries.
 5. **`discover_environment`** — Detects OS/WSL, shell, Python, `git`, `gh`, `docker`, `uv`, `node`, `openspec`, `claude`, and `gemini`.
-6. **`discover_hardware`** — Measures CPU, GPUs/VRAM/driver, RAM, and disk → safe parallel lanes, test workers, and hardware tier.
+6. **`discover_hardware`** — Measures CPU, GPUs/VRAM/driver, RAM, and disk, then runs a fast (<1s) **Swiss-clock Librarian feasibility benchmark** (FTS5 latency, GPU/CPU vector throughput, disk I/O) to pick the highest-excellence non-degrading Librarian profile (`hybrid-gpu-full` by default on verified GPUs, `hybrid-cpu-light` on fast CPUs, or `fts5-symbol-exact` when embeddings would hurt latency or quality).
 7. **`provision_software`** — Plans reliable versions of missing software (including OpenSpec & selected AI CLIs) with explicit confirmation before installing.
 8. **`discover_project`** — Inspects your first project and adapts behavior to its type (`greenfield`, `brownfield`, `growth`, `mature`, `maintenance`).
 9. **`setup_github_and_cicd`** — Checks `gh auth status`, guides GitHub sign-in if needed, and offers a stack-matched `.github/workflows/ci.yml`.
@@ -100,8 +100,9 @@ vanilla skills search "postgres migrations"
 vanilla context check [--tokens 380000]
 vanilla context rotate studio --goal "..." --next "..."
 
-# Plain-English help, Secret & PII Leak Guard, hardware upkeep & mature-project ops autopilot
+# Plain-English help, Secret & PII Leak Guard, hardware benchmark & upkeep, mature-project ops autopilot
 vanilla explain [term]
+vanilla benchmark [--save] [--json]
 vanilla safety check [path] [--strict]
 vanilla safety install-hook [path]
 vanilla maintain [--apply]

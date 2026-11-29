@@ -21,6 +21,7 @@ from vanilla.accountant import (
     log_expense,
     render_accounting_markdown,
 )
+from vanilla.benchmark import format_benchmark_summary
 from vanilla.config import VanillaConfig, load_config, vanilla_home
 from vanilla.context_manager import evaluate_context_load, save_handoff_capsule
 from vanilla.design_canvas import (
@@ -31,6 +32,7 @@ from vanilla.design_canvas import (
     render_kanban_board_html,
     write_mockup_artifact,
 )
+from vanilla.discovery import discover_hardware
 from vanilla.factory_runner import save_project_blueprint
 from vanilla.metrics import metrics_db_path, record_tool_call, summarize_metrics
 from vanilla.observer import add_improvement, ledger_db_path, list_improvements, observe_workflow
@@ -599,6 +601,17 @@ def build_mcp_server(cfg: VanillaConfig | None = None, home: Path | None = None)
             target, include_pii_warnings=include_pii_warnings, strict=strict
         )
         _track("safety_check", str(target), len(res["findings"]), t0)
+        return json.dumps(res, indent=2)
+
+    @mcp.tool(
+        description="Run the fast (~0.3s) Swiss-clock hardware & Librarian feasibility benchmark (FTS5 latency, GPU/CPU vector throughput, disk I/O) and select the optimal non-degrading Librarian profile."
+    )
+    def hardware_benchmark() -> str:
+        t0 = time.monotonic()
+        anchor = Path(config.project.path) if (config.project and Path(config.project.path).is_dir()) else Path.cwd()
+        hw = discover_hardware(anchor, run_benchmark=True)
+        res = format_benchmark_summary(hw.benchmark) if hw.benchmark else {}
+        _track("hardware_benchmark", hw.recommended_librarian_profile.value, 1, t0)
         return json.dumps(res, indent=2)
 
     @mcp.tool(description="Analyze recent light metrics and propose concrete workflow improvements.")

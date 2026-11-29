@@ -20,6 +20,7 @@ from vanilla.accountant import (
     render_accounting_markdown,
 )
 from vanilla.agents.registry import detect_installed_agents, get_backend
+from vanilla.benchmark import format_benchmark_summary, run_librarian_benchmark
 from vanilla.config import (
     AgentName,
     ExperienceLevel,
@@ -390,6 +391,45 @@ def cmd_safety_install_hook(
     console.print("[green]Installed Secret & PII Leak Guard Git hooks:[/green]")
     for h in hooks:
         console.print(f"  - {h}")
+
+
+@app.command("benchmark")
+def cmd_benchmark(
+    save: bool = typer.Option(False, "--save", help="Save measured benchmark & optimal Librarian profile into `~/.vanilla/config.yaml`."),
+    as_json: bool = typer.Option(False, "--json", help="Print raw JSON benchmark output."),
+) -> None:
+    """Run the fast Swiss-clock hardware & Librarian feasibility benchmark (FTS5, vectors, GPU/CPU, disk I/O)."""
+    cfg = load_config()
+    anchor = Path(cfg.project.path) if (cfg.project and Path(cfg.project.path).is_dir()) else Path.cwd()
+    hw = discover_hardware(anchor, run_benchmark=True)
+    bench = hw.benchmark or run_librarian_benchmark(hw, work_anchor=vanilla_home())
+    if save:
+        cfg.hardware = hw
+        save_config(cfg)
+    if as_json:
+        console.print_json(json.dumps(format_benchmark_summary(bench)))
+        return
+    table = Table(title="Vanilla Hardware & Librarian Feasibility Benchmark")
+    table.add_column("Metric", style="bold cyan")
+    table.add_column("Measured Result")
+    table.add_row("CPU / RAM", f"{hw.cpu_model} ({hw.cpu_physical_cores}C/{hw.cpu_logical_cores}T) • {hw.ram_total_gb:.1f} GB RAM")
+    table.add_row(
+        "GPU",
+        ", ".join(f"{g.name} ({g.vram_mb or '?'} MB)" for g in hw.gpus) if hw.gpus else "None (CPU)",
+    )
+    table.add_row("SQLite FTS5 Index / Query", f"{bench.fts5_index_ms:.2f} ms (200 chunks) • {bench.fts5_query_ms:.3f} ms/query")
+    table.add_row(
+        "Vector Scoring (384-dim)",
+        f"{bench.vector_backend} • {bench.vectors_per_sec:,} vec/s ({bench.vector_rank_ms:.2f} ms / 2k chunks)",
+    )
+    table.add_row("Local Disk I/O", f"{bench.disk_io_mb_s:.1f} MB/s")
+    table.add_row("Semantic Chunking Feasible", "[green]YES[/green]" if bench.semantic_chunking_feasible else "[yellow]NO (avoided for speed)[/yellow]")
+    table.add_row("Dense Vectors Feasible", "[green]YES[/green]" if bench.dense_vectors_feasible else "[yellow]NO (avoided for speed)[/yellow]")
+    table.add_row("Optimal Librarian Profile", f"[bold green]{bench.recommended_profile.value}[/bold green]")
+    console.print(table)
+    console.print(f"[bold]Decision:[/bold] {bench.rationale}")
+    if save:
+        console.print("[green]Saved benchmark results to `~/.vanilla/config.yaml`.[/green]")
 
 
 @skills_app.command("list")

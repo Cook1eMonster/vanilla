@@ -26,7 +26,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from vanilla.config import AgentName, EnvironmentProfile, HardwareProfile
+from vanilla.config import AgentName, EnvironmentProfile, HardwareProfile, LibrarianProfile
 
 
 class HardwareTier(StrEnum):
@@ -48,6 +48,7 @@ RELIABLE_SPECS: dict[str, str] = {
     "gpu_librarian_torch": "torch>=2.6,<2.8",
     "gpu_librarian_st": "sentence-transformers>=3.4,<6",
     "gpu_librarian_tf": "transformers>=4.45,<5",
+    "cpu_librarian_fastembed": "fastembed>=0.4,<1",
 }
 
 
@@ -167,7 +168,7 @@ def build_install_plan(
     hw: HardwareProfile,
     *,
     desired_agents: list[AgentName] | None = None,
-    include_gpu_librarian: bool = False,
+    include_gpu_librarian: bool | None = None,
     package_manager_override: str | None = None,
 ) -> InstallPlan:
     """Create a hardware- and OS-matched install plan for only what is missing."""
@@ -244,13 +245,28 @@ def build_install_plan(
         )
     )
 
-    # 3. Hardware-matched Librarian search stack
-    if include_gpu_librarian and tier == HardwareTier.GPU_WORKSTATION:
+    # 3. Benchmark-certified, quality-first Librarian search stack
+    # Default: use hardware-accelerated GPU hybrid whenever benchmark certifies it;
+    # lightweight quantized ONNX CPU vectors on fast CPUs; lean FTS5-only whenever
+    # embeddings would degrade latency, RAM headroom, or agent output quality.
+    bench_profile = hw.recommended_librarian_profile
+    use_gpu_stack = (
+        include_gpu_librarian
+        if include_gpu_librarian is not None
+        else (bench_profile == LibrarianProfile.HYBRID_GPU_FULL)
+    )
+    if use_gpu_stack and (
+        tier == HardwareTier.GPU_WORKSTATION or bench_profile == LibrarianProfile.HYBRID_GPU_FULL
+    ):
         if cuda_tag:
+            gpu_name = hw.gpus[0].name if hw.gpus else "NVIDIA GPU"
             actions.append(
                 InstallAction(
                     component="gpu-librarian-cuda",
-                    reason=f"Detected NVIDIA GPU ({hw.gpus[0].name}) — install reliable CUDA {cuda_tag} embedding stack",
+                    reason=(
+                        f"Benchmark-verified NVIDIA GPU ({gpu_name}) — default to hardware-accelerated CUDA {cuda_tag} "
+                        "hybrid Librarian (semantic chunking + dense vectors + reranking) for best token economy & quality"
+                    ),
                     version_spec=f"{RELIABLE_SPECS['gpu_librarian_torch']} ({cuda_tag}), {RELIABLE_SPECS['gpu_librarian_st']}",
                     command=[
                         "uv",
@@ -265,14 +281,17 @@ def build_install_plan(
                         RELIABLE_SPECS["gpu_librarian_tf"],
                     ],
                     already_installed=False,
-                    optional=True,
+                    optional=False,
                 )
             )
         else:
             actions.append(
                 InstallAction(
                     component="gpu-librarian-mps",
-                    reason="Detected Apple Silicon GPU (>=16 GB RAM) — install reliable MPS embedding stack",
+                    reason=(
+                        "Benchmark-verified Apple Silicon GPU (>=16 GB RAM) — default to hardware-accelerated MPS "
+                        "hybrid Librarian (semantic chunking + dense vectors + reranking) for best token economy & quality"
+                    ),
                     version_spec=f"{RELIABLE_SPECS['gpu_librarian_torch']} (mps), {RELIABLE_SPECS['gpu_librarian_st']}",
                     command=[
                         "uv",
@@ -283,15 +302,30 @@ def build_install_plan(
                         RELIABLE_SPECS["gpu_librarian_tf"],
                     ],
                     already_installed=False,
-                    optional=True,
+                    optional=False,
                 )
             )
+    elif bench_profile == LibrarianProfile.HYBRID_CPU_LIGHT and include_gpu_librarian is not False:
+        actions.append(
+            InstallAction(
+                component="cpu-librarian-onnx",
+                reason=(
+                    "Benchmark-verified fast CPU + RAM + disk — install lightweight quantized ONNX embeddings "
+                    "(semantic chunking + CPU vectors without heavy PyTorch bloat) to sharpen retrieval & save tokens"
+                ),
+                version_spec=RELIABLE_SPECS["cpu_librarian_fastembed"],
+                command=["uv", "pip", "install", RELIABLE_SPECS["cpu_librarian_fastembed"]],
+                already_installed=False,
+                optional=True,
+            )
+        )
     else:
         actions.append(
             InstallAction(
                 component="librarian-builtin-fts5",
                 reason=(
-                    f"Hardware tier `{tier.value}` — zero-GPU SQLite FTS5 Librarian fits cleanly with no PyTorch bloat"
+                    f"Benchmark selected `{bench_profile.value}` (tier `{tier.value}`) — zero-GPU SQLite FTS5 + exact "
+                    "symbol outlines + git co-change avoids embedding lag and never degrades agent quality"
                 ),
                 version_spec="built-in (SQLite FTS5)",
                 command=[],

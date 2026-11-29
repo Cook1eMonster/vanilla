@@ -426,8 +426,8 @@ def build_onboarding_graph(
             return state
         assert_prerequisites(state, step)
         level = _level_of(state)
-        prompter.show_panel("Step 6/14 — Hardware Discovery", step_blurb(step, level))
-        hw = discover_hardware(project_path_default or Path.cwd())
+        prompter.show_panel("Step 6/14 — Hardware Discovery & Librarian Benchmark", step_blurb(step, level))
+        hw = discover_hardware(project_path_default or Path.cwd(), run_benchmark=True)
         gpu_txt = (
             ", ".join(
                 f"{g.name}" + (f" ({g.vram_mb} MB)" if g.vram_mb else "") for g in hw.gpus
@@ -435,11 +435,21 @@ def build_onboarding_graph(
             if hw.gpus
             else "none (CPU mode)"
         )
+        bench_lines = ""
+        if hw.benchmark:
+            b = hw.benchmark
+            bench_lines = (
+                f"\nBenchmark: FTS5 {b.fts5_query_ms:.2f} ms/query | "
+                f"Vectors ({b.vector_backend}) {b.vectors_per_sec:,} vec/s ({b.vector_rank_ms:.1f} ms/2k) | "
+                f"Disk {b.disk_io_mb_s:.0f} MB/s\n"
+                f"Optimal Librarian profile: {b.recommended_profile.value} — {b.rationale}"
+            )
         prompter.show_info(
             f"CPU: {hw.cpu_model} ({hw.cpu_physical_cores}C/{hw.cpu_logical_cores}T)\n"
             f"RAM: {hw.ram_available_gb:.1f}/{hw.ram_total_gb:.1f} GB free | Disk: {hw.disk_free_gb:.1f}/{hw.disk_total_gb:.1f} GB free\n"
             f"GPU: {gpu_txt}\n"
             f"Safe sizing: up to {hw.recommended_max_lanes} lane(s), {hw.recommended_test_workers} test worker(s)/lane."
+            f"{bench_lines}"
         )
         return {
             "hardware": hw.model_dump(mode="json"),
@@ -460,11 +470,13 @@ def build_onboarding_graph(
         user = UserProfile.model_validate(state["user_profile"])
 
         probe = build_install_plan(env, hw, desired_agents=user.enabled_agents)
-        gpu_opt = False
-        if probe.hardware_tier == HardwareTier.GPU_WORKSTATION:
+        gpu_opt: bool | None = None
+        if hw.recommended_librarian_profile.value == "hybrid-gpu-full" or probe.hardware_tier == HardwareTier.GPU_WORKSTATION:
+            # Swiss-clock excellence: default ON when benchmark certifies hardware-accelerated GPU Librarian
+            default_gpu = hw.recommended_librarian_profile.value == "hybrid-gpu-full"
             gpu_opt = prompter.ask_confirm(
-                "GPU workstation detected — include optional local GPU Librarian stack?",
-                default=False,
+                "Benchmark verified GPU acceleration — include hardware-accelerated Hybrid Librarian (recommended for best token savings & quality)?",
+                default=default_gpu,
                 step=step,
             )
         plan = build_install_plan(

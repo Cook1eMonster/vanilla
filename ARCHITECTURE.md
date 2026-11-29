@@ -8,6 +8,7 @@ Vanilla is organized into small, focused Python modules with zero hardcoded mach
 src/vanilla/
 ├── config.py             Pydantic schema, YAML load/save, and 5 project-type behavior presets
 ├── discovery.py          Read-only OS/CLI environment probe, full CPU/GPU/RAM/Disk discovery, repo maturity scanner
+├── benchmark.py          Fast (<1s) Swiss-clock Librarian feasibility benchmark (FTS5, GPU/CPU vector scoring, disk I/O -> optimal non-degrading profile)
 ├── installer.py          Hardware-tiered software provisioner (OS pkg mgr, CUDA wheel matching, pinned reliable specs, MCP merge)
 ├── agents/
 │   ├── base.py           AgentBackend protocol, RunMode (headless/interactive/read_only), CHAIN-STOP & rate-limit detection
