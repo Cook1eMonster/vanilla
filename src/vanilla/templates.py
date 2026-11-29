@@ -83,6 +83,17 @@ def render_agent_instructions(cfg: VanillaConfig, agent: AgentName) -> str:
 
     lines += [
         "",
+        "## The Researcher (External Knowledge)",
+        f"- **When to call `{mcp_prefix}research_topic`:**",
+        "  1. Whenever the user explicitly asks to research a topic.",
+        "  2. Whenever you are unsure about an external library, API, error, medical/scientific fact, or best practice — research instead of guessing.",
+        "  3. Whenever a quick external check will better align a design or decision with the user's goals.",
+        "- The Researcher always plans a strategy first, searches Google + authoritative portals for the domain (e.g. GitHub/Stack Overflow/YouTube for software, PubMed/arXiv for science/medicine), eyeballs the results, retries if weak without going too far, and returns a concise cited brief.",
+        "",
+        "## Model Switching & Allowance Failover",
+        f"- Primary CLI: `{cfg.user.primary_agent.value}` | Auto-failover on usage limits: `{'ON' if cfg.user.auto_failover else 'OFF'}`.",
+        "- The user can switch anytime with `vanilla switch claude` or `vanilla switch gemini` (globally or per lane with `--lane <name>`).",
+        "",
         "## Continuous Improvement",
         f"- When the user asks to improve this harness or workflow, log it via `{mcp_prefix}improvement_request`.",
         f"- Inspect real metrics via `{mcp_prefix}metrics_summary` and propose improvements via `{mcp_prefix}workflow_observe`.",

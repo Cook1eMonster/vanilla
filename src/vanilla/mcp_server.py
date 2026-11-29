@@ -17,17 +17,20 @@ from mcp.server.fastmcp import FastMCP
 from vanilla.config import VanillaConfig, load_config, vanilla_home
 from vanilla.metrics import metrics_db_path, record_tool_call, summarize_metrics
 from vanilla.observer import add_improvement, ledger_db_path, list_improvements, observe_workflow
+from vanilla.researcher import ResearchDomain, build_research_strategy, run_research
 from vanilla.tools.calculator import calculate as calc_expr
 from vanilla.tools.clock import clock_diff as diff_clock
 from vanilla.tools.clock import clock_now as now_clock
 from vanilla.tools.librarian import BuiltinLibrarian
 
 INSTRUCTIONS = (
-    "Vanilla Harness MCP Server. Core posture: Be very concise, be brutally honest, "
-    "if you don't know an answer just say so. "
+    "Vanilla Harness MCP Server (Librarian, Coordinator, Researcher). "
+    "Core posture: Be very concise, be brutally honest, if you don't know an answer just say so. "
     "Always use `clock_now`/`clock_diff` for time and durations, and `calculate` for ALL math, "
     "counts, percentages, and token calculations — never estimate in your head. "
     "Use Librarian tools to narrow large repos before reading full files. "
+    "Whenever the user asks for research, OR you are unsure about an answer, OR external evidence "
+    "will better align with the user's goals, call `research_topic` (or `research_plan` first). "
     "Use `improvement_request` when the user asks to improve the harness or workflow."
 )
 
@@ -206,6 +209,71 @@ def build_mcp_server(cfg: VanillaConfig | None = None, home: Path | None = None)
         items = list_improvements(status=status, db_path=l_db)
         _track("improvement_list", status or "all", len(items), t0)
         return json.dumps(items, indent=2)
+
+    @mcp.tool(
+        description="Plan a search strategy BEFORE searching: classifies the domain (software, medical, "
+        "science, engineering, legal, finance, general), selects Google + authoritative portals "
+        "(GitHub/StackOverflow/YouTube, PubMed, arXiv, etc.), and crafts 2-4 targeted queries."
+    )
+    def research_plan(
+        topic: str,
+        domain: str = "auto",
+        goal_context: str = "",
+    ) -> str:
+        t0 = time.monotonic()
+        try:
+            dom = ResearchDomain(domain)
+        except ValueError:
+            dom = ResearchDomain.AUTO
+        strat = build_research_strategy(
+            topic,
+            domain=dom,
+            goal_context=goal_context,
+            max_rounds=config.researcher.max_rounds,
+            max_results=config.researcher.max_results,
+            profession_hint=config.researcher.profession,
+            custom_portals=config.researcher.custom_portals,
+        )
+        _track("research_plan", topic, len(strat.queries), t0)
+        return json.dumps(
+            {
+                "topic": strat.topic,
+                "domain": strat.domain.value,
+                "rationale": strat.rationale,
+                "portals": strat.portals,
+                "queries": strat.queries,
+                "max_rounds": strat.max_rounds,
+            },
+            indent=2,
+        )
+
+    @mcp.tool(
+        description="Employ the Researcher whenever the user asks, when you are unsure about an answer, "
+        "or when external evidence will better align with the user's goals. Plans a strategy first, "
+        "searches Google + domain portals (dev forums/YouTube, PubMed, arXiv, etc.), eyeballs results, "
+        "retries if weak without going too far, and returns a concise cited brief."
+    )
+    def research_topic(
+        topic: str,
+        domain: str = "auto",
+        goal_context: str = "",
+        max_rounds: int | None = None,
+    ) -> str:
+        if not config.researcher.enabled:
+            return "Researcher is disabled in Vanilla config."
+        try:
+            dom = ResearchDomain(domain)
+        except ValueError:
+            dom = ResearchDomain.AUTO
+        res = run_research(
+            topic,
+            cfg=config,
+            domain=dom,
+            goal_context=goal_context,
+            max_rounds=max_rounds,
+            home=resolved_home,
+        )
+        return res["brief_markdown"]
 
     @mcp.tool(description="Analyze recent light metrics and propose concrete workflow improvements.")
     def workflow_observe(days: int = 14) -> str:

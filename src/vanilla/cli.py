@@ -38,6 +38,7 @@ from vanilla.onboarding.graph import (
     format_onboarding_steps_table,
     run_onboarding,
 )
+from vanilla.researcher import ResearchDomain, build_research_strategy, run_research
 from vanilla.routines import render_schedule_instructions, run_head_librarian, run_site_check
 from vanilla.templates import apply_generated_files, render_queue_template
 from vanilla.tools.calculator import calculate
@@ -179,6 +180,92 @@ def cmd_doctor() -> None:
         f"{hw.disk_free_gb:.1f} GB disk free, {len(hw.gpus)} GPU(s)",
     )
     console.print(table)
+
+
+@app.command("switch")
+def cmd_switch(
+    agent: AgentName = typer.Argument(..., help="Target AI CLI: claude or gemini."),
+    lane: str | None = typer.Option(None, "--lane", help="Switch only a single named lane."),
+    all_lanes: bool = typer.Option(
+        False, "--all-lanes", help="Also switch every configured lane to this CLI."
+    ),
+    auto_failover: bool | None = typer.Option(
+        None,
+        "--auto-failover/--no-auto-failover",
+        help="Toggle automatic failover to the alternate CLI on allowance/rate limits.",
+    ),
+) -> None:
+    """Switch active AI CLI between Claude Code and Gemini CLI (globally or per lane)."""
+    cfg = load_config()
+    try:
+        updated = cfg.switch_agent(agent, lane_name=lane, update_all_lanes=all_lanes)
+    except KeyError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    if auto_failover is not None:
+        cfg.user.auto_failover = auto_failover
+    save_config(cfg)
+    apply_generated_files(cfg)
+    console.print(
+        f"[green]Switched {', '.join(updated)} -> {agent.value}[/green] "
+        f"(auto-failover: {'ON' if cfg.user.auto_failover else 'OFF'})."
+    )
+
+
+@app.command("research")
+def cmd_research(
+    topic: str = typer.Argument(..., help="Topic or question to research."),
+    domain: ResearchDomain = typer.Option(
+        ResearchDomain.AUTO,
+        "--domain",
+        "-d",
+        help="Domain focus: auto|software|medical|science|engineering|legal|finance|general",
+    ),
+    goal: str = typer.Option("", "--goal", "-g", help="Optional goal context to align results with."),
+    max_rounds: int | None = typer.Option(None, "--max-rounds", help="Bounded search rounds (1-5)."),
+    plan_only: bool = typer.Option(
+        False, "--plan-only", help="Print the search strategy without executing network queries."
+    ),
+    llm: bool = typer.Option(
+        False, "--llm", help="Use Claude/Gemini to synthesize a 4-bullet summary of retrieved sources."
+    ),
+) -> None:
+    """Employ the Researcher: strategy first, Google + domain portals, bounded eyeball loop, concise brief."""
+    cfg = load_config()
+    if plan_only:
+        strat = build_research_strategy(
+            topic,
+            domain=domain,
+            goal_context=goal,
+            max_rounds=max_rounds or cfg.researcher.max_rounds,
+            max_results=cfg.researcher.max_results,
+            profession_hint=cfg.researcher.profession,
+            custom_portals=cfg.researcher.custom_portals,
+        )
+        console.print_json(
+            json.dumps(
+                {
+                    "topic": strat.topic,
+                    "domain": strat.domain.value,
+                    "rationale": strat.rationale,
+                    "portals": strat.portals,
+                    "queries": strat.queries,
+                    "max_rounds": strat.max_rounds,
+                }
+            )
+        )
+        return
+
+    res = run_research(
+        topic,
+        cfg=cfg,
+        domain=domain,
+        goal_context=goal,
+        max_rounds=max_rounds,
+        use_llm_synthesis=llm,
+    )
+    console.print(res["brief_markdown"])
+    console.print(f"[dim]Saved brief: {res['saved_path']}[/dim]")
 
 
 @app.command("sync-files")

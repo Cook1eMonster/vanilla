@@ -17,7 +17,8 @@ src/vanilla/
 │   ├── clock.py          Exact host wall clock, ISO duration diff, bash/PowerShell prompt hooks
 │   ├── calculator.py     Safe AST math/stats evaluator (no eval, bounded exponents)
 │   └── librarian.py      Zero-GPU SQLite FTS5 + regex symbol outline + git co-change index
-├── mcp_server.py         FastMCP server (stdio & streamable-http) exposing Clock, Calculator, Librarian, Metrics & Improvements
+├── mcp_server.py         FastMCP server (stdio & streamable-http) exposing Clock, Calculator, Librarian, Researcher, Metrics & Improvements
+├── researcher.py         Plain-Python strategy-first Researcher (Google default + PubMed/arXiv/GitHub/StackOverflow/YouTube, bounded 1-3 rounds)
 ├── onboarding/
 │   ├── state.py          OnboardingState TypedDict & strict prerequisite invariant guards
 │   ├── explainer.py      Plain-language step guides & optional Claude/Gemini Q&A

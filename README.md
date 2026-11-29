@@ -1,16 +1,19 @@
 # Vanilla
 
-**A personal AI factory harness for Claude Code and Gemini CLI.**
+**A personal AI factory harness for Claude Code and Gemini CLI — built around three pillars: the Librarian, the Coordinator, and the Researcher.**
 
 Vanilla wraps your terminal AI coding agents (`claude`, `gemini`, or both) with a structured, observable engineering workflow:
 
+- **Three Pillars**
+  - **The Librarian** — local zero-GPU SQLite FTS5 + symbol outline + git co-change search (plus optional external GPU `librarian-mcp` support) so models narrow big repos cleanly.
+  - **The Coordinator** — interactive session with a compact `<=100`-line clock-stamped state file, task sizing, collision checks, and weekly read-only Site Checks.
+  - **The Researcher** — employed whenever you ask, when an agent is unsure, or when external evidence better aligns with your goals. Plans a search strategy first, searches Google by default + authoritative public portals (GitHub/Stack Overflow/YouTube for software, PubMed/arXiv for science & medicine, primary portals for law/finance/engineering), eyeballs results, retries if weak without going too far (bounded 1–3 rounds), and returns a concise cited brief.
+- **Instant Claude ↔ Gemini Switching & Allowance Failover** — switch primary CLI or any lane anytime (`vanilla switch gemini` / `vanilla switch claude`), with optional automatic failover in build lanes when one provider runs out of allowance.
 - **9-Step Non-Skippable LangGraph Onboarding** — discovers your OS/environment, full machine hardware (CPU, GPU, RAM, disk), objectives, and project type (`greenfield`, `brownfield`, `growth`, `mature`, `maintenance`), explains how every part works, and persists progress in SQLite so no step can ever be skipped.
-- **Claude Code & Gemini CLI Support** — run lanes, interactive coordinators, and weekly routines with either terminal CLI (or mix them per lane).
 - **Clock & Calculator MCP Tools** — gives the model exact host time (`clock_now`, `clock_diff`) and a safe AST deterministic calculator (`calculate`) so it never guesses durations, counts, percentages, or token math.
 - **Built-in Honesty & Conciseness Posture** — every generated `CLAUDE.md` and `GEMINI.md` enforces:
   > *"Be very concise, be brutally honest, if you don't know an answer just say so."*
 - **Dynamic Build Lanes** — add, remove, list, run, and watch parallel build lanes (`STOP-CHAIN`, `CHAIN-STOP:`, `HOLD`, retry & rate-limit backoff) across Linux, macOS, WSL, and Windows.
-- **Built-in Lightweight Librarian** — zero-GPU SQLite FTS5 + symbol outline + git co-change search out of the box (plus optional external GPU `librarian-mcp` support).
 - **Weekly Routines** — automated **Head Librarian** (written-knowledge housekeeping, never edits app code) and read-only **Coordinator Site Check** (1-page Executive Brief + next week's plan).
 - **Light Metrics, Workflow Observer & Improvement Requests** — collects lightweight metrics over time, surfaces evidence-backed improvement proposals, and tracks your own improvement requests.
 
@@ -56,11 +59,18 @@ Vanilla uses a compiled LangGraph `StateGraph` with SQLite checkpointing (`~/.va
 ## Core Commands
 
 ```bash
-# Onboarding & health
+# Onboarding, switching & health
 vanilla onboard [--reset] [--yes] [--project PATH]
+vanilla switch gemini [--lane primary] [--all-lanes] [--auto-failover]
+vanilla switch claude
 vanilla doctor
 vanilla status
 vanilla sync-files
+
+# The Researcher (strategy-first, Google + domain portals)
+vanilla research "fastapi websocket memory leak" --domain software
+vanilla research "postoperative nausea prophylaxis guidelines" --domain medical
+vanilla research "your topic" --plan-only
 
 # Dynamic build lanes
 vanilla lanes list

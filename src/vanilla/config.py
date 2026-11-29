@@ -193,6 +193,7 @@ class LaneConfig(BaseModel):
     weight: Literal["primary", "secondary", "accessory", "custom"] = "custom"
     description: str = ""
     agent: AgentName | None = None  # None -> inherits primary agent
+    fallback_agent: AgentName | None = None  # Optional override when primary hits usage limit
     default_model: str = ""
     default_effort: str = ""
     max_retries: int = 3
@@ -256,11 +257,21 @@ class MetricsConfig(BaseModel):
     gemini_sessions_dir: str = "~/.gemini/tmp"
 
 
+class ResearcherConfig(BaseModel):
+    enabled: bool = True
+    default_engine: Literal["google"] = "google"
+    max_rounds: int = Field(default=3, ge=1, le=5)
+    max_results: int = Field(default=8, ge=3, le=20)
+    profession: str = "software"  # Helps prioritize authoritative public portals
+    custom_portals: list[str] = Field(default_factory=list)
+
+
 class UserProfile(BaseModel):
     owner_name: str = ""
     plain_language: bool = True
     primary_agent: AgentName = AgentName.CLAUDE
-    enabled_agents: list[AgentName] = Field(default_factory=lambda: [AgentName.CLAUDE])
+    enabled_agents: list[AgentName] = Field(default_factory=lambda: [AgentName.CLAUDE, AgentName.GEMINI])
+    auto_failover: bool = True
     objectives: list[str] = Field(default_factory=list)
     autonomy_notes: str = "Ask before releases, destructive deletes, or changing protected configs."
 
@@ -275,6 +286,7 @@ class VanillaConfig(BaseModel):
     lanes: list[LaneConfig] = Field(default_factory=list)
     weekly_routine: WeeklyRoutineConfig = Field(default_factory=WeeklyRoutineConfig)
     tools: ToolsConfig = Field(default_factory=ToolsConfig)
+    researcher: ResearcherConfig = Field(default_factory=ResearcherConfig)
     metrics: MetricsConfig = Field(default_factory=MetricsConfig)
 
     def get_lane(self, name: str) -> LaneConfig | None:
@@ -296,6 +308,46 @@ class VanillaConfig(BaseModel):
 
     def effective_agent(self, override: AgentName | None = None) -> AgentName:
         return override or self.user.primary_agent
+
+    def switch_agent(
+        self,
+        target: AgentName,
+        *,
+        lane_name: str | None = None,
+        update_all_lanes: bool = False,
+    ) -> list[str]:
+        """Switch active AI CLI globally or for a single lane. Returns list of updated scopes."""
+        if target not in self.user.enabled_agents:
+            self.user.enabled_agents.append(target)
+        changed: list[str] = []
+        if lane_name:
+            lane = self.get_lane(lane_name)
+            if not lane:
+                raise KeyError(f"Lane '{lane_name}' does not exist.")
+            lane.agent = target
+            changed.append(f"lane:{lane.name}")
+            return changed
+
+        self.user.primary_agent = target
+        changed.append("primary")
+        if update_all_lanes:
+            for lane in self.lanes:
+                lane.agent = target
+                changed.append(f"lane:{lane.name}")
+        return changed
+
+    def fallback_for(
+        self, current: AgentName, lane: LaneConfig | None = None
+    ) -> AgentName | None:
+        """Return alternate AI CLI when allowance/rate limits hit, or None if disabled."""
+        if lane and lane.fallback_agent and lane.fallback_agent != current:
+            return lane.fallback_agent
+        if not self.user.auto_failover:
+            return None
+        for cand in self.user.enabled_agents:
+            if cand != current:
+                return cand
+        return None
 
     def behavior_preset(self) -> BehaviorPreset:
         pt = self.project.project_type if self.project else ProjectType.GREENFIELD

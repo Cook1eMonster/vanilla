@@ -29,6 +29,7 @@ class OnboardingState(TypedDict, total=False):
     lanes: list[dict[str, Any]]
     weekly_routine: dict[str, Any]
     tools: dict[str, Any]
+    researcher: dict[str, Any]
     metrics: dict[str, Any]
     applied_paths: list[str]
     config_saved_path: str

@@ -195,7 +195,7 @@ def run_lane(
 
     resolved_home = home or vanilla_home()
     agent_name = agent_override or cfg.effective_agent(lane.agent)
-    backend = get_backend(agent_name)
+    active_agent = agent_name
     base_branch = cfg.project.default_branch if cfg.project else "main"
     gfile = gave_up_file(lane.name, resolved_home)
     stop_file = folder / "STOP-CHAIN"
@@ -203,6 +203,7 @@ def run_lane(
     workers = lane.test_workers or cfg.hardware.recommended_test_workers
     last_item = ""
     attempts = 0
+    failed_over_on_item = False
     exit_code = 0
 
     for _ in range(max_items):
@@ -265,6 +266,8 @@ def run_lane(
         else:
             last_item = nxt.item_id
             attempts = 1
+            active_agent = agent_name
+            failed_over_on_item = False
 
         if attempts > lane.max_retries:
             log_fn(f"Item '{nxt.item_id}' failed {lane.max_retries} attempts: giving up.")
@@ -272,8 +275,9 @@ def run_lane(
             exit_code = 2
             break
 
-        model = nxt.model or lane.default_model
-        effort = nxt.effort or lane.default_effort
+        backend = get_backend(active_agent)
+        model = "" if failed_over_on_item else (nxt.model or lane.default_model)
+        effort = "" if failed_over_on_item else (nxt.effort or lane.default_effort)
         prompt = (
             f"{cfg.tools.core_instruction}\n"
             f"You are running one unattended step in Vanilla build lane '{lane.name}' on branch '{base_branch}'.\n"
@@ -281,13 +285,14 @@ def run_lane(
             f"Task: {nxt.description}\n"
             "Do ONLY this item. Never modify another lane's folder or queue. "
             "Use the clock and calculator MCP tools for any time or math. "
+            "If you are unsure about an external library, API, or fact, use the Researcher (`research_topic`) instead of guessing. "
             "If you need a human decision, stop immediately and end your final line with: CHAIN-STOP: <question>"
         )
 
         ts_tag = datetime.now(UTC).strftime("%Y%m%d-%H%M")
         log_path = logs_dir(resolved_home) / f"{ts_tag}-{lane.name}-{nxt.item_id}-{attempts}.log"
         log_fn(
-            f"== [{lane.name}] {nxt.item_id} ({nxt.kind}) via {agent_name.value} "
+            f"== [{lane.name}] {nxt.item_id} ({nxt.kind}) via {active_agent.value} "
             f"{model or 'default'}{(':' + effort) if effort else ''} (attempt {attempts}/{lane.max_retries})"
         )
 
@@ -313,7 +318,7 @@ def run_lane(
                 lane=lane.name,
                 item=nxt.item_id,
                 kind=nxt.kind,
-                agent=agent_name.value,
+                agent=active_agent.value,
                 model=model,
                 effort=effort,
                 duration_sec=res.duration_sec,
@@ -326,6 +331,15 @@ def run_lane(
             )
 
         if not res.ok:
+            if res.rate_limited and not failed_over_on_item:
+                alt = cfg.fallback_for(active_agent, lane)
+                if alt and get_backend(alt).find_binary():
+                    log_fn(
+                        f"Allowance/rate limit hit on '{active_agent.value}' — auto-failing over to '{alt.value}' immediately."
+                    )
+                    active_agent = alt
+                    failed_over_on_item = True
+                    continue
             wait_sec = lane.limit_wait_sec if res.rate_limited else lane.retry_wait_sec
             why = "a rate/usage limit" if res.rate_limited else f"exit code {res.returncode}"
             log_fn(f"Session ended with {why}. Waiting {wait_sec}s before retry. Log: {log_path}")

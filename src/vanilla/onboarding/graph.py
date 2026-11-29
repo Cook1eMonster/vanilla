@@ -29,6 +29,7 @@ from vanilla.config import (
     MetricsConfig,
     ProjectConfig,
     ProjectType,
+    ResearcherConfig,
     ToolsConfig,
     UserProfile,
     VanillaConfig,
@@ -282,6 +283,11 @@ def build_onboarding_graph(
         if isinstance(prompter, RichTerminalPrompter):
             prompter.preferred_agent = primary_agent
 
+        auto_failover = prompter.ask_confirm(
+            "Automatically switch lanes to the alternate CLI (Claude <-> Gemini) when one hits a usage limit?",
+            default=(len(enabled_agents) > 1),
+            step=step,
+        )
         plain_lang = prompter.ask_confirm(
             "Should agents explain results in plain language (minimal jargon)?",
             default=True,
@@ -303,6 +309,7 @@ def build_onboarding_graph(
             plain_language=plain_lang,
             primary_agent=primary_agent,
             enabled_agents=enabled_agents,
+            auto_failover=auto_failover,
             objectives=objectives,
             autonomy_notes=autonomy,
         )
@@ -517,6 +524,19 @@ def build_onboarding_graph(
 
         clock_on = prompter.ask_confirm("Give the model the exact host Clock tool (MCP + hook)?", default=True, step=step)
         calc_on = prompter.ask_confirm("Give the model the deterministic Calculator tool (MCP)?", default=True, step=step)
+        research_on = prompter.ask_confirm(
+            "Enable the Researcher (strategy-first Google + domain portals like PubMed, arXiv, GitHub, StackOverflow, YouTube)?",
+            default=True,
+            step=step,
+        )
+        research_prof = "software"
+        if research_on:
+            research_prof = prompter.ask_choice(
+                "Primary research domain/profession (auto-detection still adapts per question)",
+                ["software", "medical", "science", "engineering", "legal", "finance", "general"],
+                default="software",
+                step=step,
+            )
         lib_mode = prompter.ask_choice(
             "Librarian search mode",
             ["builtin", "external", "disabled"],
@@ -550,6 +570,7 @@ def build_onboarding_graph(
             core_instruction=core_inst,
             extra_rules=extra_rules,
         )
+        researcher_cfg = ResearcherConfig(enabled=research_on, profession=research_prof)
         metrics_cfg = MetricsConfig(
             enabled=metrics_on,
             context_target_low=preset.context_target[0],
@@ -558,6 +579,7 @@ def build_onboarding_graph(
         )
         return {
             "tools": tools_cfg.model_dump(mode="json"),
+            "researcher": researcher_cfg.model_dump(mode="json"),
             "metrics": metrics_cfg.model_dump(mode="json"),
             "current_step": step,
             "completed_steps": mark_completed(state, step),
@@ -577,16 +599,17 @@ def build_onboarding_graph(
             lanes=[LaneConfig.model_validate(x) for x in state["lanes"]],
             weekly_routine=WeeklyRoutineConfig.model_validate(state["weekly_routine"]),
             tools=ToolsConfig.model_validate(state["tools"]),
+            researcher=ResearcherConfig.model_validate(state.get("researcher") or {}),
             metrics=MetricsConfig.model_validate(state["metrics"]),
         )
 
         summary = [
-            f"Primary CLI: {cfg.user.primary_agent.value} (enabled: {', '.join(a.value for a in cfg.user.enabled_agents)})",
+            f"Primary CLI: {cfg.user.primary_agent.value} (enabled: {', '.join(a.value for a in cfg.user.enabled_agents)}, auto-failover: {'ON' if cfg.user.auto_failover else 'OFF'})",
             f"Project: {cfg.project.name} ({cfg.project.project_type.value}) at {cfg.project.path}",
             f"Lanes ({len(cfg.lanes)}): {', '.join(ln.name for ln in cfg.lanes) or 'none'}",
             f"Weekly routine: {'ON (' + cfg.weekly_routine.day_of_week + f' {cfg.weekly_routine.hour:02d}:{cfg.weekly_routine.minute:02d})' if cfg.weekly_routine.enabled else 'OFF'}",
-            f"Tools: clock={cfg.tools.clock_enabled}, calculator={cfg.tools.calculator_enabled}, librarian={cfg.tools.librarian_mode}",
-            f"Light metrics & observer: {'ON' if cfg.metrics.enabled else 'OFF'}",
+            f"Three pillars: Librarian ({cfg.tools.librarian_mode}), Coordinator, Researcher ({'ON: ' + cfg.researcher.profession if cfg.researcher.enabled else 'OFF'})",
+            f"Tools: clock={cfg.tools.clock_enabled}, calculator={cfg.tools.calculator_enabled} | Light metrics: {'ON' if cfg.metrics.enabled else 'OFF'}",
             f'Core instruction: "{cfg.tools.core_instruction}"',
         ]
         prompter.show_info("\n".join(summary))
