@@ -145,7 +145,7 @@ def render_agent_instructions(cfg: VanillaConfig, agent: AgentName) -> str:
             )
         lines.append(
             "- Never modify another lane's folder or queue file. If blocked and needing a human "
-            "decision, end your output with a line starting with `CHAIN-STOP: <question>`."
+            "decision, stop and end your output with `<chain_stop>your question</chain_stop>`."
         )
 
     lines += [

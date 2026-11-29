@@ -42,6 +42,7 @@ src/vanilla/
 ├── lanes.py              Queue parser, cross-platform unattended lane runner (with Claude<->Gemini failover), and read-only lane watcher
 ├── coordinator.py        Interactive Coordinator launcher and <=100-line clock-stamped state file validator
 ├── routines.py           5-step weekly routine (Head Librarian -> Researcher -> Accountant -> CEO -> Site Check) & cron/systemd/Task Scheduler generators
+├── messages.py           Tagged messages between code and agents: `tagged()` wraps prompt data so it cannot pass as instructions; `extract_blocks()` reads agent replies strictly (`<chain_stop>`, `<clarify_*>`, `<strategy>`)
 ├── managed_librarian.py  The GPU Librarian that Vanilla installs and starts itself: clone + `uv sync` into Vanilla's home, per-machine `repos.yaml` generated from Vanilla's config, background server start, first index
 ├── updater.py            Self-update: compares this checkout with `origin/main`, lists what is new, and moves forward by fast-forward only (never when the copy has local changes, its own commits, or sits on another branch)
 ├── launcher.py           What the desktop shortcut runs (`vanilla start`): core-tool checks, starting Docker in the background, and writing the Desktop shortcut for macOS, Windows and Linux
@@ -81,3 +82,8 @@ src/vanilla/
    - **Evidence-first & dual-fix rule**: Deterministic collectors gather facts before any model speaks; every self-audit gap requires evidence, an immediate fix, and a structural prevention.
    - **Immutable harness & human circuit breaker**: Weekly agents cannot edit `src/vanilla/`, cannot push/merge code, and cannot modify build queues without explicit owner approval.
 6. **Owner-gated paths are enforced in code, not only in prompts.** After every lane item, Python compares what the agent changed against `project.owner_gated_paths` (default: `.github/workflows/**`, `infra/**`, `deploy/**`) and pauses the lane on a match. A `pre-push` guard, active only while `VANILLA_LANE` is set, refuses lane pushes to the default branch or of gated files. Both catch agent mistakes; the hard boundary is the GitHub ruleset from `vanilla delivery setup --apply` and the scoped agent token. See [docs/design/agent-managed-cicd.md](docs/design/agent-managed-cicd.md).
+7. **Each message has the form that suits its reader.**
+   - **Code → agent:** data pasted into a prompt (weekly reports, a queue item's task) is wrapped in a named tag and declared to be data, so text inside it cannot pass as instructions or close its own block.
+   - **Agent → code:** a reply the harness acts on is a named tag — `<chain_stop>question</chain_stop>` to pause a lane, `<clarify_librarian>…</clarify_librarian>` for a CEO question, `<strategy>…</strategy>` for the CEO's answer. It is validated (known role, non-empty, bounded length) and fails safe: an empty or cut-off `<chain_stop>` still pauses the lane. The older `CHAIN-STOP:` and `CLARIFY[role]:` lines are still understood.
+   - **Code → code:** each weekly role's findings are written beside its report as `gaps-<role>.json`, and the CEO step reads that. The Markdown conclusion is for people and is parsed only when no data file exists.
+   - **Anything a person reads stays Markdown.** OpenSpec proposals and task lists stay OpenSpec Markdown.

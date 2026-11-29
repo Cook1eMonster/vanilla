@@ -472,7 +472,7 @@ def run_weekly_system_check(
     report = render_system_check_markdown(
         cfg, current_hw, snapshot, baseline, changes, drift, date_str=date_str
     )
-    conclusion = persist_and_render_gaps("system", system_gaps(changes, drift), home=resolved_home)
+    conclusion = persist_and_render_gaps("system", system_gaps(changes, drift), home=resolved_home, rep_dir=rep_dir)
 
     out_file = rep_dir / REPORT_FILENAME
     out_file.write_text(report.rstrip() + "\n" + conclusion, encoding="utf-8")

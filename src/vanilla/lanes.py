@@ -16,10 +16,11 @@ from typing import Any
 
 import psutil
 
-from vanilla.agents.base import AgentRunRequest, RunMode
+from vanilla.agents.base import STOP_INSTRUCTION, AgentRunRequest, RunMode
 from vanilla.agents.registry import get_backend
 from vanilla.config import AgentName, LaneConfig, VanillaConfig, vanilla_home
 from vanilla.credentials import agent_git_env
+from vanilla.messages import tagged
 from vanilla.metrics import metrics_db_path, record_run
 from vanilla.resource_monitor import evaluate_throttle, sample_system_resources
 from vanilla.safety import (
@@ -362,13 +363,13 @@ def run_lane(
         prompt = (
             f"{cfg.tools.core_instruction}\n"
             f"You are running one unattended step in Vanilla build lane '{lane.name}' on branch '{base_branch}'.\n"
-            f"Queue file: {lane.queue_file}. Item: {nxt.item_id} ({nxt.kind}).\n"
-            f"Task: {nxt.description}\n"
+            f"Queue file: {lane.queue_file}. Item: {nxt.item_id} ({nxt.kind}). The task is in the <task> block.\n"
+            f"{tagged('task', nxt.description)}\n"
             "Do ONLY this item. Never modify another lane's folder or queue. "
             "Use the clock and calculator MCP tools for any time or math. "
             f"{openspec_note}{web_note}{pr_gate}{extra_note}"
             "If you are unsure about an external library, API, or fact, use the Researcher (`research_topic`) instead of guessing. "
-            "If you need a human decision, stop immediately and end your final line with: CHAIN-STOP: <question>"
+            f"{STOP_INSTRUCTION}"
         )
 
         ts_tag = datetime.now(UTC).strftime("%Y%m%d-%H%M")

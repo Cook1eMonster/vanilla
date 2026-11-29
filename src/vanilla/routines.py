@@ -23,6 +23,7 @@ from vanilla.governance import (
     detect_accountant_gaps,
     detect_librarian_gaps,
     detect_researcher_gaps,
+    gaps_sidecar_path,
     persist_and_render_gaps,
     run_ceo_review,
 )
@@ -256,8 +257,12 @@ def run_head_librarian(
     existing_brief = brief_file.read_text(encoding="utf-8")
     if CONCLUSION_HEADING not in existing_brief:
         lib_gaps = detect_librarian_gaps(health_md, repo_configured=bool(cfg.project))
-        conclusion = persist_and_render_gaps("librarian", lib_gaps, home=resolved_home)
+        conclusion = persist_and_render_gaps("librarian", lib_gaps, home=resolved_home, rep_dir=rep_dir)
         brief_file.write_text(existing_brief.rstrip() + "\n" + conclusion, encoding="utf-8")
+    else:
+        # The agent wrote its own conclusion: there is no data file for it, and an older one from
+        # an earlier run today must not be mistaken for it.
+        gaps_sidecar_path(rep_dir, "librarian").unlink(missing_ok=True)
 
     dated_copy = reports_dir(resolved_home) / f"weekly-librarian-brief-{date_str}.md"
     shutil.copyfile(brief_file, dated_copy)
@@ -532,7 +537,7 @@ def run_weekly_research(
         stack=stack,
         context_checked=r_cfg.research_check_context_windows,
     )
-    conclusion = persist_and_render_gaps("researcher", res_gaps, home=resolved_home)
+    conclusion = persist_and_render_gaps("researcher", res_gaps, home=resolved_home, rep_dir=rep_dir)
 
     out_file = rep_dir / "weekly-research.md"
     out_file.write_text("\n".join(lines).rstrip() + "\n" + conclusion, encoding="utf-8")
@@ -564,7 +569,7 @@ def run_weekly_accountant(
 
     # Hardcoded final step: self-audit gaps + immediate fix + structural prevention
     acct_gaps = detect_accountant_gaps(summary)
-    conclusion = persist_and_render_gaps("accountant", acct_gaps, home=resolved_home)
+    conclusion = persist_and_render_gaps("accountant", acct_gaps, home=resolved_home, rep_dir=rep_dir)
 
     out_file = rep_dir / "weekly-accounting.md"
     out_file.write_text(md.rstrip() + "\n" + conclusion, encoding="utf-8")

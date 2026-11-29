@@ -31,7 +31,7 @@ AUTOPILOT_POSTURE = (
     "modern, accessible UI by default (pull UI guidance from Librarian shelf='web-guidance' when needed). "
     "Make sensible non-destructive engineering and UX choices yourself without stopping on minor preferences. "
     "HARD SAFETY FLOOR (never violate even in Autopilot): NEVER spend money, buy domains, sign up for paid plans, "
-    "delete stored user/database data, disable CI/tests, or deploy silently to production — emit CHAIN-STOP for those."
+    "delete stored user/database data, disable CI/tests, or deploy silently to production — stop and ask with a <chain_stop> block for those."
 )
 
 
