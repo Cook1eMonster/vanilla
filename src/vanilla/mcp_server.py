@@ -96,7 +96,60 @@ def _librarian_for(
     return BuiltinLibrarian(Path(cfg.project.path), db, preset=cfg.behavior_preset())
 
 
-def build_mcp_server(cfg: VanillaConfig | None = None, home: Path | None = None) -> FastMCP:
+MCP_CORE_TOOLS: set[str] = {
+    "clock_now",
+    "clock_diff",
+    "calculate",
+    "search_code",
+    "search_docs",
+    "find_symbol",
+    "research_topic",
+    "context_check",
+    "context_save_capsule",
+    "studio_handoff_to_coordinator",
+    "safety_check",
+    "system_resources",
+}
+
+MCP_PROFILES: dict[str, set[str] | None] = {
+    # ~12 sharp tools -> cuts upfront MCP schema token tax by ~70% on every Claude/Gemini session
+    "core": MCP_CORE_TOOLS,
+    "studio": MCP_CORE_TOOLS
+    | {
+        "design_inspiration",
+        "design_create_mockup",
+        "design_read_feedback",
+        "studio_save_blueprint",
+        "studio_kanban_board",
+        "skills_route",
+        "skills_search_marketplaces",
+    },
+    "ops": MCP_CORE_TOOLS
+    | {
+        "accounting_report",
+        "accounting_log_expense",
+        "accounting_log_allowance",
+        "ops_status",
+        "ops_setup",
+        "maintain_check",
+        "hardware_benchmark",
+        "system_diagnose",
+        "runners_plan",
+        "runners_ci_routing",
+        "runners_sync_throttle",
+    },
+    "full": None,  # all 42 tools
+}
+
+McpProfileName = Literal["core", "studio", "ops", "full"]
+
+
+def build_mcp_server(
+    cfg: VanillaConfig | None = None,
+    home: Path | None = None,
+    *,
+    profile: McpProfileName = "full",
+) -> FastMCP:
     resolved_home = home or vanilla_home()
     config = cfg or load_config(resolved_home)
     m_db = metrics_db_path(resolved_home)
@@ -110,6 +163,21 @@ def build_mcp_server(cfg: VanillaConfig | None = None, home: Path | None = None)
         stateless_http=True,
         json_response=True,
     )
+
+    allowed_tools = MCP_PROFILES.get(profile)
+    raw_tool_decorator = mcp.tool
+
+    def _filtered_tool(*args, **kwargs):  # type: ignore[no-untyped-def]
+        registrar = raw_tool_decorator(*args, **kwargs)
+
+        def _wrap(fn):  # type: ignore[no-untyped-def]
+            if allowed_tools is None or fn.__name__ in allowed_tools:
+                return registrar(fn)
+            return fn
+
+        return _wrap
+
+    mcp.tool = _filtered_tool  # type: ignore[method-assign]
 
     def _track(tool_name: str, query: str, hits: int, started: float) -> None:
         if config.metrics.enabled:
@@ -710,12 +778,15 @@ def build_mcp_server(cfg: VanillaConfig | None = None, home: Path | None = None)
         _track("workflow_observe", str(days), len(report["observations"]), t0)
         return json.dumps(report, indent=2)
 
+    mcp.tool = raw_tool_decorator  # type: ignore[method-assign]
     return mcp
 
 
 def serve_mcp(
     transport: Literal["stdio", "streamable-http"] = "stdio",
     home: Path | None = None,
+    *,
+    profile: McpProfileName = "core",
 ) -> None:
-    mcp = build_mcp_server(home=home)
+    mcp = build_mcp_server(home=home, profile=profile)
     mcp.run(transport=transport)

@@ -18,6 +18,9 @@ class ClaudeBackend(AgentBackend):
         return [
             home / ".local" / "bin" / "claude",
             home / ".local" / "bin" / "claude.exe",
+            home / ".npm-global" / "bin" / "claude",
+            home / "AppData" / "Roaming" / "npm" / "claude.cmd",
+            home / "AppData" / "Roaming" / "npm" / "claude.exe",
         ]
 
     def instruction_filename(self) -> str:

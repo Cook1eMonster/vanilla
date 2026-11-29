@@ -389,8 +389,14 @@ def execute_install_plan(
 
     def _default_run(cmd: list[str]) -> tuple[int, str]:
         try:
+            # Resolve binary via shutil.which so Windows `.cmd`/`.exe` wrappers (e.g. `npm.cmd`) execute cleanly.
+            resolved_cmd = list(cmd)
+            if resolved_cmd:
+                resolved_bin = shutil.which(resolved_cmd[0])
+                if resolved_bin:
+                    resolved_cmd[0] = resolved_bin
             proc = subprocess.run(
-                cmd,
+                resolved_cmd,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",

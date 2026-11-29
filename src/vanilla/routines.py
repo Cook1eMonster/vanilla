@@ -697,11 +697,23 @@ def render_schedule_instructions(cfg: VanillaConfig) -> dict[str, Any]:
         f"$trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek {ps_days} -At '{r.hour:02d}:{r.minute:02d}'\n"
         f"Register-ScheduledTask -TaskName 'Vanilla Weekly Routine' -Action $action -Trigger $trigger -Force"
     )
+    macos_launchd = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+        '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+        '<plist version="1.0"><dict>\n'
+        "  <key>Label</key><string>dev.vanilla.weekly-routine</string>\n"
+        "  <key>ProgramArguments</key><array><string>vanilla</string><string>routine</string><string>weekly</string></array>\n"
+        f"  <key>StartCalendarInterval</key><dict><key>Weekday</key><integer>{cron_days[r.day_of_week]}</integer>"
+        f"<key>Hour</key><integer>{r.hour}</integer><key>Minute</key><integer>{r.minute}</integer></dict>\n"
+        "</dict></plist>\n"
+    )
     return {
         "enabled": r.enabled,
         "day": r.day_of_week,
         "time": f"{r.hour:02d}:{r.minute:02d}",
         "cron": cron_line,
         "systemd_timer": systemd_timer,
+        "macos_launchd_plist": macos_launchd,
         "windows_powershell": powershell_cmd,
     }

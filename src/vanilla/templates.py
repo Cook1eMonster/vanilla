@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import platform
+import shutil
+import sys
 from pathlib import Path
 
 from vanilla.agents.registry import get_backend
@@ -298,6 +300,19 @@ def render_claude_plugins_snippet() -> dict[str, object]:
     }
 
 
+def resolve_mcp_stdio_command(*, profile: str = "core") -> list[str]:
+    """Resolve an executable stdio command that works out-of-the-box on Windows, macOS, and Linux.
+
+    Prefers a globally installed `vanilla` binary if on PATH; otherwise uses the active virtualenv's
+    `sys.executable -m vanilla.cli` so users who ran `uv sync` connect MCP cleanly on the first try.
+    """
+    args = ["mcp", "serve", "--transport", "stdio", "--profile", profile]
+    found = shutil.which("vanilla")
+    if found:
+        return [found, *args]
+    return [sys.executable, "-m", "vanilla.cli", *args]
+
+
 def apply_generated_files(cfg: VanillaConfig, home: Path | None = None) -> list[Path]:
     """Write generated instructions, MCP snippets, hooks, and queue templates under Vanilla home."""
     root = home or vanilla_home()
@@ -306,6 +321,7 @@ def apply_generated_files(cfg: VanillaConfig, home: Path | None = None) -> list[
     gen_dir.mkdir(parents=True, exist_ok=True)
     hooks_dir.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
+    stdio_cmd = resolve_mcp_stdio_command(profile="core")
 
     # 1. Agent instruction files + MCP snippets (Claude Code, Gemini CLI, and Antigravity)
     for agent in AgentName:
@@ -314,7 +330,7 @@ def apply_generated_files(cfg: VanillaConfig, home: Path | None = None) -> list[
         inst_path.write_text(render_agent_instructions(cfg, agent), encoding="utf-8")
         written.append(inst_path)
 
-        mcp_stdio = backend.mcp_config_snippet()
+        mcp_stdio = backend.mcp_config_snippet(stdio_command=stdio_cmd)
         mcp_http = backend.mcp_config_snippet(
             http_url=f"http://{cfg.tools.mcp_host}:{cfg.tools.mcp_port}/mcp"
         )
@@ -339,8 +355,8 @@ def apply_generated_files(cfg: VanillaConfig, home: Path | None = None) -> list[
             {
                 "mcpServers": {
                     "vanilla": {
-                        "command": "vanilla",
-                        "args": ["mcp", "serve", "--transport", "stdio"],
+                        "command": stdio_cmd[0],
+                        "args": stdio_cmd[1:],
                     }
                 }
             },

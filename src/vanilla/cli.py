@@ -64,7 +64,6 @@ from vanilla.local_runners import (
     sync_runners_with_throttle,
     write_runners_compose,
 )
-from vanilla.mcp_server import serve_mcp
 from vanilla.metrics import metrics_db_path, scan_claude_project_sessions, summarize_metrics
 from vanilla.observer import (
     add_improvement,
@@ -73,12 +72,6 @@ from vanilla.observer import (
     update_improvement_status,
 )
 from vanilla.onboarding.explainer import CONCEPT_GLOSSARY, lookup_concept
-from vanilla.onboarding.graph import (
-    NonInteractivePrompter,
-    RichTerminalPrompter,
-    format_onboarding_steps_table,
-    run_onboarding,
-)
 from vanilla.ops import inspect_production_ops, run_maintenance_check, setup_ops_service
 from vanilla.researcher import ResearchDomain, build_research_strategy, run_research
 from vanilla.resource_monitor import (
@@ -109,52 +102,117 @@ from vanilla.studio import (
     start_studio,
     update_inbox_ticket,
 )
-from vanilla.templates import apply_generated_files, render_queue_template
+from vanilla.templates import (
+    apply_generated_files,
+    render_queue_template,
+    resolve_mcp_stdio_command,
+)
 from vanilla.tools.calculator import calculate
 from vanilla.tools.clock import clock_diff, clock_now
 from vanilla.tools.librarian import BuiltinLibrarian
 
 app = typer.Typer(
     name="vanilla",
-    help="Vanilla — Personal AI factory harness for Claude Code and Gemini CLI.",
+    help="Vanilla — Personal AI factory harness for Claude Code, Gemini CLI & Antigravity.",
     no_args_is_help=True,
 )
 lanes_app = typer.Typer(help="Manage and run parallel build lanes (add, remove, list, run, watch).")
 coord_app = typer.Typer(help="Interactive Coordinator session & state management.")
-routine_app = typer.Typer(help="4-step weekly routine: Head Librarian -> Researcher -> Accountant -> Site Check.")
+routine_app = typer.Typer(help="5-step weekly routine: Head Librarian -> Researcher -> Accountant -> CEO -> Site Check.")
 account_app = typer.Typer(help="The Accountant: budgets, subscriptions, Actions minutes, token costs & allowances.")
 ops_app = typer.Typer(help="Production Ops Autopilot: CI, Dependabot, Sentry, Resend, and Domain/HTTPS setup.")
 studio_app = typer.Typer(help="Vanilla Studio (Home Page): explore ideas, blueprints, Kanban board & OpenSpec handoffs.")
 design_app = typer.Typer(help="Visual Design Canvas: <=3 inspiration sites, 01/02/03 animations & Figma-style browser mockups.")
 skills_app = typer.Typer(help="Dynamic skill router (`software-engineer` always loaded) & Anthropic/Google marketplace search.")
 context_app = typer.Typer(help="20%-40% context window auto-manager and seamless fresh-window handoff capsules.")
-mcp_app = typer.Typer(help="Run Vanilla's MCP server (Clock, Calculator, Librarian, Researcher, Accountant, Ops, Studio, Skills, Context).")
+mcp_app = typer.Typer(help="Run Vanilla's MCP server (`--profile core` saves ~70% context tokens).")
 tools_app = typer.Typer(help="Direct terminal access to Clock, Calculator, and Librarian.")
-safety_app = typer.Typer(help="Accidental-harm protection: scan for leaked API keys, private keys, tracked .env & personal emails.")
+safety_app = typer.Typer(help="Secret & PII Leak Guard: scan & block leaked API keys, passwords, emails & medical PII.")
 resources_app = typer.Typer(help="Resource Monitor, Auto-Throttle (Gaming Mode) & Task-Manager diagnostics.")
-runners_app = typer.Typer(help="Local Docker GitHub Actions runners: hardware sizing, compose generator & auto-throttle feedback loop.")
+runners_app = typer.Typer(help="Local Docker GitHub Actions runners: sizing, cloud-first fallback router & auto-throttle.")
 improve_app = typer.Typer(help="User improvement requests and autonomous observer proposals.")
 
-app.add_typer(lanes_app, name="lanes")
-app.add_typer(coord_app, name="coordinator")
-app.add_typer(routine_app, name="routine")
-app.add_typer(account_app, name="account")
-app.add_typer(ops_app, name="ops")
-app.add_typer(studio_app, name="studio")
-app.add_typer(design_app, name="design")
-app.add_typer(skills_app, name="skills")
-app.add_typer(context_app, name="context")
-app.add_typer(mcp_app, name="mcp")
-app.add_typer(tools_app, name="tools")
-app.add_typer(safety_app, name="safety")
-app.add_typer(resources_app, name="resources")
-app.add_typer(runners_app, name="runners")
-app.add_typer(improve_app, name="improve")
+app.add_typer(design_app, name="design", rich_help_panel="Design, Safety & Hardware")
+app.add_typer(safety_app, name="safety", rich_help_panel="Design, Safety & Hardware")
+app.add_typer(resources_app, name="resources", rich_help_panel="Design, Safety & Hardware")
+app.add_typer(runners_app, name="runners", rich_help_panel="Design, Safety & Hardware")
+app.add_typer(studio_app, name="studio", rich_help_panel="Advanced / Automation")
+app.add_typer(lanes_app, name="lanes", rich_help_panel="Advanced / Automation")
+app.add_typer(coord_app, name="coordinator", rich_help_panel="Advanced / Automation")
+app.add_typer(routine_app, name="routine", rich_help_panel="Advanced / Automation")
+app.add_typer(account_app, name="account", rich_help_panel="Advanced / Automation")
+app.add_typer(ops_app, name="ops", rich_help_panel="Advanced / Automation")
+app.add_typer(skills_app, name="skills", rich_help_panel="Advanced / Automation")
+app.add_typer(context_app, name="context", rich_help_panel="Advanced / Automation")
+app.add_typer(mcp_app, name="mcp", rich_help_panel="Advanced / Automation")
+app.add_typer(tools_app, name="tools", rich_help_panel="Advanced / Automation")
+app.add_typer(improve_app, name="improve", rich_help_panel="Advanced / Automation")
 
 console = Console()
 
 
-@app.command("home")
+@app.command("dash", rich_help_panel="Everyday Cockpit")
+def cmd_dash() -> None:
+    """Instant 1-screen terminal cockpit: AI agent, lanes, PC auto-throttle, CI target & next step."""
+    cfg = load_config()
+    if not cfg.onboarded:
+        console.print(
+            Panel(
+                "Vanilla isn't set up yet.\n\n"
+                "  1. Run [bold cyan]vanilla onboard[/bold cyan] (2-phase guided setup)\n"
+                "  2. Need plain-English help? Run [bold cyan]vanilla explain[/bold cyan]",
+                title="[bold cyan]Vanilla Cockpit[/bold cyan]",
+                expand=False,
+            )
+        )
+        return
+
+    anchor = Path(cfg.project.path) if (cfg.project and Path(cfg.project.path).is_dir()) else Path.cwd()
+    snap = sample_system_resources(cfg.resource_guard, disk_path=anchor)
+    throttle = evaluate_throttle(snap, cfg.resource_guard, base_workers=cfg.hardware.recommended_test_workers)
+    inbox_pending = len(list_coordinator_inbox(status="pending"))
+
+    open_total = 0
+    done_total = 0
+    for ln in cfg.lanes:
+        st = lane_status(cfg, ln)
+        open_total += int(st["open_count"])
+        done_total += int(st["done_count"])
+
+    th_color = "green" if throttle.state == "full_speed" else ("yellow" if throttle.state == "throttled" else "red")
+    gpu_txt = (
+        f"{snap.gpus[0].name} {snap.gpus[0].utilization_pct:.0f}% util"
+        + (f" ({snap.gpus[0].temperature_c}°C)" if snap.gpus[0].temperature_c is not None else "")
+        if snap.gpus
+        else "CPU-only"
+    )
+    next_cmd = (
+        "vanilla go"
+        if open_total > 0
+        else ("vanilla coordinator start" if inbox_pending > 0 else "vanilla home")
+    )
+
+    console.print(
+        Panel(
+            f"[bold]Owner:[/bold] {cfg.user.owner_name or 'You'} ([cyan]{cfg.user.experience_level.value}[/cyan] mode)  •  "
+            f"[bold]AI:[/bold] {cfg.user.primary_agent.value} (failover={'ON' if cfg.user.auto_failover else 'OFF'})\n"
+            f"[bold]Project:[/bold] {cfg.project.name if cfg.project else 'none'} "
+            f"({cfg.project.project_type.value if cfg.project else '-'})  •  "
+            f"[bold]Librarian:[/bold] {cfg.hardware.recommended_librarian_profile.value}\n"
+            f"[bold]Work:[/bold] {open_total} queued lane task(s) | {done_total} shipped | {inbox_pending} Studio OpenSpec ticket(s)\n"
+            f"[bold]PC Guard:[/bold] [{th_color}]{throttle.state.upper()}[/{th_color}] — "
+            f"CPU {snap.cpu_pct:.0f}% | RAM {snap.ram_available_gb:.1f}/{snap.ram_total_gb:.0f} GB free | {gpu_txt}\n"
+            f"[bold]CI Routing:[/bold] {cfg.local_runners.routing_mode} (reset day: {cfg.local_runners.billing_reset_day or 'auto'})  •  "
+            f"[bold]Budget:[/bold] {cfg.accountant.currency} {cfg.accountant.monthly_budget:,.0f}/mo\n"
+            f"[bold]Suggested next:[/bold] [bold green]{next_cmd}[/bold green]  |  "
+            "Everyday commands: `vanilla home`, `vanilla go`, `vanilla top`, `vanilla switch`, `vanilla explain`",
+            title="[bold cyan]Vanilla Terminal Cockpit[/bold cyan]",
+            expand=False,
+        )
+    )
+
+
+@app.command("home", rich_help_panel="Everyday Cockpit")
 def cmd_home(
     topic: str = typer.Option("", "--topic", "-t", help="Optional starting idea or question."),
     resume: bool = typer.Option(
@@ -320,7 +378,7 @@ def cmd_design_feedback(
     console.print_json(json.dumps(fb))
 
 
-@app.command("go")
+@app.command("go", rich_help_panel="Everyday Cockpit")
 def cmd_go(
     autopilot: bool = typer.Option(
         False,
@@ -417,7 +475,7 @@ def cmd_safety_install_hook(
         console.print(f"  - {h}")
 
 
-@app.command("benchmark")
+@app.command("benchmark", rich_help_panel="Design, Safety & Hardware")
 def cmd_benchmark(
     save: bool = typer.Option(False, "--save", help="Save measured benchmark & optimal Librarian profile into `~/.vanilla/config.yaml`."),
     as_json: bool = typer.Option(False, "--json", help="Print raw JSON benchmark output."),
@@ -534,7 +592,7 @@ def cmd_resources_status(
     _render_resources_view(as_json=as_json)
 
 
-@app.command("top")
+@app.command("top", rich_help_panel="Everyday Cockpit")
 def cmd_top(
     as_json: bool = typer.Option(False, "--json", help="Print raw JSON snapshot."),
 ) -> None:
@@ -854,21 +912,28 @@ def cmd_context_rotate(
     console.print(f"Resume cleanly in a fresh window: [bold]vanilla {'home --resume' if role == 'studio' else 'coordinator start'}[/bold]")
 
 
-@app.command("version")
+@app.command("version", rich_help_panel="Advanced / Automation")
 def cmd_version() -> None:
     """Show Vanilla version."""
     console.print(f"vanilla {__version__}")
 
 
-@app.command("onboard")
+@app.command("onboard", rich_help_panel="Everyday Cockpit")
 def cmd_onboard(
     reset: bool = typer.Option(False, "--reset", help="Clear saved checkpoint and start from Step 1."),
-    yes: bool = typer.Option(False, "--yes", "-y", help="Non-interactive mode: accept smart defaults across all 9 steps."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Non-interactive mode: accept smart defaults across all 14 steps."),
     project: Path | None = typer.Option(None, "--project", help="Default project path to inspect."),
     no_ai: bool = typer.Option(False, "--no-ai", help="Disable live Claude/Gemini Q&A inside onboarding."),
     thread_id: str = typer.Option("default", "--thread", help="Checkpoint thread ID."),
 ) -> None:
-    """Run the 9-step LangGraph onboarding sequence (no step can be skipped)."""
+    """Run the 2-phase, 14-step LangGraph onboarding sequence (no step can be skipped)."""
+    from vanilla.onboarding.graph import (
+        NonInteractivePrompter,
+        RichTerminalPrompter,
+        format_onboarding_steps_table,
+        run_onboarding,
+    )
+
     prompter = (
         NonInteractivePrompter()
         if yes
@@ -899,7 +964,7 @@ def cmd_onboard(
     )
 
 
-@app.command("status")
+@app.command("status", rich_help_panel="Design, Safety & Hardware")
 def cmd_status() -> None:
     """Show current Vanilla configuration, hardware profile, lanes, and recent light metrics."""
     cfg = load_config()
@@ -928,7 +993,7 @@ def cmd_status() -> None:
     )
 
 
-@app.command("setup")
+@app.command("setup", rich_help_panel="Advanced / Automation")
 def cmd_setup(
     apply: bool = typer.Option(False, "--apply", help="Execute pending installations (default is preview/dry-run)."),
     agents: str = typer.Option(
@@ -985,15 +1050,16 @@ def cmd_setup(
 
     if register_mcp:
         gemini_settings = Path.home() / ".gemini" / "settings.json"
+        stdio_cmd = resolve_mcp_stdio_command(profile="core")
         merge_mcp_into_settings(
             gemini_settings,
             "vanilla",
-            {"command": "vanilla", "args": ["mcp", "serve", "--transport", "stdio"]},
+            {"command": stdio_cmd[0], "args": stdio_cmd[1:]},
         )
         console.print(f"[green]Registered Vanilla MCP in {gemini_settings}[/green]")
 
 
-@app.command("doctor")
+@app.command("doctor", rich_help_panel="Everyday Cockpit")
 def cmd_doctor() -> None:
     """Verify environment, installed AI CLIs (Claude & Gemini), hardware, and Vanilla setup."""
     env = discover_environment()
@@ -1034,7 +1100,7 @@ def cmd_doctor() -> None:
     console.print(table)
 
 
-@app.command("switch")
+@app.command("switch", rich_help_panel="Everyday Cockpit")
 def cmd_switch(
     agent: AgentName = typer.Argument(..., help="Target AI CLI: claude or gemini."),
     lane: str | None = typer.Option(None, "--lane", help="Switch only a single named lane."),
@@ -1064,7 +1130,7 @@ def cmd_switch(
     )
 
 
-@app.command("research")
+@app.command("research", rich_help_panel="Advanced / Automation")
 def cmd_research(
     topic: str = typer.Argument(..., help="Topic or question to research."),
     domain: ResearchDomain = typer.Option(
@@ -1120,7 +1186,7 @@ def cmd_research(
     console.print(f"[dim]Saved brief: {res['saved_path']}[/dim]")
 
 
-@app.command("level")
+@app.command("level", rich_help_panel="Design, Safety & Hardware")
 def cmd_level(
     level: ExperienceLevel | None = typer.Argument(
         None, help="Set conversational & onboarding level: noob | normal | pro (omit to view current)."
@@ -1140,7 +1206,7 @@ def cmd_level(
     )
 
 
-@app.command("auth")
+@app.command("auth", rich_help_panel="Design, Safety & Hardware")
 def cmd_auth(
     provider: AgentName | None = typer.Argument(
         None, help="Optional provider to connect/update: claude or gemini (omit to check status)."
@@ -1182,7 +1248,7 @@ def cmd_auth(
             )
 
 
-@app.command("explain")
+@app.command("explain", rich_help_panel="Everyday Cockpit")
 def cmd_explain(
     term: str | None = typer.Argument(
         None, help="Any tech term in plain English (e.g. terminal, github, 'pull request', sentry, dns)."
@@ -1208,7 +1274,7 @@ def cmd_explain(
         )
 
 
-@app.command("maintain")
+@app.command("maintain", rich_help_panel="Advanced / Automation")
 def cmd_maintain(
     apply: bool = typer.Option(
         False, "--apply", help="Safely refresh Librarian project & reference shelf indexes now."
@@ -1276,7 +1342,7 @@ def cmd_ops_setup(
         console.print(Panel(res["guide"], title=f"[bold cyan]{service.title()} Setup[/bold cyan]", expand=False))
 
 
-@app.command("sync-files")
+@app.command("sync-files", rich_help_panel="Advanced / Automation")
 def cmd_sync_files() -> None:
     """Regenerate CLAUDE.md, GEMINI.md, MCP config snippets, clock hooks, and queue templates."""
     cfg = load_config()
@@ -1701,9 +1767,16 @@ def cmd_account_set_budget(
 @mcp_app.command("serve")
 def cmd_mcp_serve(
     transport: Literal["stdio", "streamable-http"] = typer.Option("stdio", "--transport"),
+    profile: Literal["core", "studio", "ops", "full"] = typer.Option(
+        "core",
+        "--profile",
+        help="Tool profile: core (12 tools, ~70% less context tax), studio (19), ops (23), or full (42).",
+    ),
 ) -> None:
-    """Start the Vanilla MCP server (Clock, Calculator, Librarian, Metrics, Improvements)."""
-    serve_mcp(transport=transport)
+    """Start the Vanilla MCP server (defaults to lean 12-tool `core` profile to protect weekly tokens)."""
+    from vanilla.mcp_server import serve_mcp
+
+    serve_mcp(transport=transport, profile=profile)
 
 
 @tools_app.command("clock")
@@ -1811,7 +1884,7 @@ def cmd_tools_shelves() -> None:
 # ------------------------------------------------------------------ metrics, observe, improve
 
 
-@app.command("metrics")
+@app.command("metrics", rich_help_panel="Advanced / Automation")
 def cmd_metrics(
     days: int = typer.Option(7, "--days", help="Lookback window in days."),
     claude_sessions: bool = typer.Option(False, "--claude-sessions", help="Also scan local Claude Code session logs."),
@@ -1828,7 +1901,7 @@ def cmd_metrics(
         console.print_json(json.dumps(sessions[:10]))
 
 
-@app.command("observe")
+@app.command("observe", rich_help_panel="Advanced / Automation")
 def cmd_observe(
     days: int = typer.Option(14, "--days", help="Lookback window in days."),
     no_save: bool = typer.Option(False, "--no-save", help="Preview observations without writing to the ledger."),

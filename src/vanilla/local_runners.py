@@ -936,6 +936,16 @@ def render_hourly_runner_schedule(cfg: VanillaConfig) -> dict[str, Any]:
     mins = max(5, min(1440, cfg.local_runners.hourly_check_interval_min))
     cron_expr = "0 * * * *" if mins == 60 else (f"*/{mins} * * * *" if mins < 60 else f"0 */{max(1, mins // 60)} * * *")
     cmd = "vanilla runners hourly"
+    macos_launchd = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+        '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+        '<plist version="1.0"><dict>\n'
+        "  <key>Label</key><string>dev.vanilla.hourly-runners</string>\n"
+        "  <key>ProgramArguments</key><array><string>vanilla</string><string>runners</string><string>hourly</string></array>\n"
+        f"  <key>StartInterval</key><integer>{mins * 60}</integer>\n"
+        "</dict></plist>\n"
+    )
     return {
         "interval_min": mins,
         "cheap_models": cfg.local_runners.hourly_cheap_models,
@@ -946,6 +956,7 @@ def render_hourly_runner_schedule(cfg: VanillaConfig) -> dict[str, Any]:
             + ("OnCalendar=hourly\n" if mins == 60 else f"OnUnitActiveSec={mins}m\n")
             + "Persistent=true\n\n[Install]\nWantedBy=timers.target\n"
         ),
+        "macos_launchd_plist": macos_launchd,
         "windows_powershell": (
             f'$action = New-ScheduledTaskAction -Execute "vanilla" -Argument "runners hourly"\n'
             f'$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes {mins})\n'

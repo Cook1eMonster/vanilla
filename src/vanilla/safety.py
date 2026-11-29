@@ -321,13 +321,13 @@ def scan_for_secrets_and_pii(
 
 
 def render_git_safety_hook(*, strict: bool = True) -> str:
-    """Render a cross-platform POSIX Git pre-commit/pre-push hook invoking Vanilla's Secret & PII Leak Guard."""
+    """Render a cross-platform POSIX Git pre-commit/pre-push hook (works on Linux, macOS, and Git for Windows)."""
     strict_flag = " --strict" if strict else ""
     py = sys.executable.replace("\\", "/")
     return (
-        "#!/usr/bin/env bash\n"
+        "#!/bin/sh\n"
         "# Installed by Vanilla Secret & PII Leak Guard (blocks API keys, passwords, emails & medical/personal data)\n"
-        "set -euo pipefail\n"
+        "set -eu\n"
         'REPO_ROOT="$(git rev-parse --show-toplevel)"\n'
         "if command -v vanilla >/dev/null 2>&1; then\n"
         f'  vanilla safety check "$REPO_ROOT"{strict_flag}\n'

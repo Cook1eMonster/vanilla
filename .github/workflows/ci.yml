@@ -12,10 +12,16 @@ concurrency:
 
 jobs:
   checks:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     env:
       VANILLA_SKIP_GH: "1"
       VANILLA_SKIP_AUDIT: "1"
+      VANILLA_SKIP_DOCKER: "1"
+      VANILLA_SKIP_WSL_TASKLIST: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
