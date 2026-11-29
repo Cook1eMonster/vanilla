@@ -122,6 +122,12 @@ vanilla ops setup dependabot --apply
 vanilla ops setup ci --apply
 vanilla ops setup sentry|resend|domain
 
+# Delivery ground rules (protect the main branch, limit what agents can push)
+vanilla delivery status
+vanilla delivery setup [--apply]
+vanilla delivery token
+vanilla runners pin [--pull]
+
 # Onboarding, level switching, credentials, setup & health
 vanilla onboard [--reset] [--yes] [--project PATH]
 vanilla level noob|normal|pro

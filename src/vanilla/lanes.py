@@ -19,8 +19,16 @@ import psutil
 from vanilla.agents.base import AgentRunRequest, RunMode
 from vanilla.agents.registry import get_backend
 from vanilla.config import AgentName, LaneConfig, VanillaConfig, vanilla_home
+from vanilla.credentials import agent_git_env
 from vanilla.metrics import metrics_db_path, record_run
 from vanilla.resource_monitor import evaluate_throttle, sample_system_resources
+from vanilla.safety import (
+    LANE_ENV_VAR,
+    ensure_lane_push_guard,
+    files_changed_since,
+    match_gated_paths,
+    snapshot_branch_heads,
+)
 from vanilla.tools.librarian import BuiltinLibrarian
 
 QUEUE_LINE_RE = re.compile(
@@ -374,6 +382,10 @@ def run_lane(
             env_overrides={
                 "PYTEST_WORKERS": str(effective_workers),
                 "VANILLA_LOW_PRIORITY": "1" if low_priority else "0",
+                # Marks this process as a lane so the pre-push guard applies to it (and only to it).
+                LANE_ENV_VAR: lane.name,
+                # Scoped agent identity, when the owner has stored one (`vanilla delivery token`).
+                **agent_git_env(resolved_home),
             },
             log_file=log_path,
         )
@@ -382,8 +394,24 @@ def run_lane(
             log_fn(f"[dry-run] Would execute: {' '.join(backend.build_command(req))}")
             return 0
 
+        if ensure_lane_push_guard(folder) == "foreign":
+            log_fn(
+                f"Lane '{lane.name}': a non-Vanilla pre-push hook exists in {folder}, so the lane push guard "
+                "was not installed. Gated paths are still checked after each item."
+            )
+        gated_patterns = list(cfg.project.owner_gated_paths) if cfg.project else []
+        heads_before = snapshot_branch_heads(folder)
+        _rc_head, head_before = _git(folder, "rev-parse", "HEAD")
+
         res = backend.run(req)
+
+        gated_touched = match_gated_paths(
+            files_changed_since(folder, heads_before, head_before if _rc_head == 0 else ""),
+            gated_patterns,
+        )
         status = "success" if res.ok else ("stopped" if res.stop_question else "failed")
+        if gated_touched:
+            status = "stopped"
         if cfg.metrics.enabled:
             record_run(
                 lane=lane.name,
@@ -396,10 +424,19 @@ def run_lane(
                 attempts=attempts,
                 status=status,
                 rate_limited=res.rate_limited,
-                stop_reason=res.stop_question or "",
+                stop_reason="gated-path" if gated_touched else (res.stop_question or ""),
                 context_window=cfg.metrics.context_window_tokens,
                 db_path=metrics_db_path(resolved_home),
             )
+
+        if gated_touched:
+            log_fn(
+                f"GATED-PATH STOP: item '{nxt.item_id}' changed owner-gated file(s): "
+                f"{', '.join(gated_touched)}. These need your approval — review the change, then push it "
+                "yourself or undo it. The lane is paused."
+            )
+            exit_code = 2
+            break
 
         if not res.ok:
             if res.rate_limited and not failed_over_on_item:

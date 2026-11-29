@@ -95,6 +95,17 @@ def test_compose_generation_and_self_hosted_ci_workflow(tmp_path: Path):
     assert svc1["mem_limit"] == "6144m"
     assert svc1["environment"]["ACCESS_TOKEN"] == "${GITHUB_RUNNER_TOKEN}"  # never hardcoded!
 
+    # Safe by default: CI jobs get no handle on the host's Docker unless the owner opts in.
+    assert "docker.sock" not in yml_text
+    assert all("volumes" not in svc for svc in parsed["services"].values())
+    cfg.local_runners.allow_docker_in_jobs = True
+    opted_in = render_runners_compose_yaml(cfg)
+    assert yaml.safe_load(opted_in)["services"]["vanilla-gha-runner-1"]["volumes"] == [
+        "/var/run/docker.sock:/var/run/docker.sock"
+    ]
+    assert "allow_docker_in_jobs` is on" in opted_in
+    cfg.local_runners.allow_docker_in_jobs = False
+
     out = write_runners_compose(cfg, home=tmp_path)
     assert out.exists()
 

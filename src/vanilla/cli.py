@@ -36,7 +36,19 @@ from vanilla.context_manager import (
     save_handoff_capsule,
 )
 from vanilla.coordinator import save_coordinator_state, start_coordinator
-from vanilla.credentials import credential_guide, detect_provider_credentials, save_api_key
+from vanilla.credentials import (
+    credential_guide,
+    detect_provider_credentials,
+    save_agent_github_token,
+    save_api_key,
+)
+from vanilla.delivery import (
+    ReadinessItem,
+    apply_main_protection,
+    install_lane_push_guards,
+    phase0_readiness,
+    readiness_ok,
+)
 from vanilla.design_canvas import (
     MockupSpec,
     detect_animation_sequence,
@@ -55,9 +67,11 @@ from vanilla.local_runners import (
     compute_optimal_runner_plan,
     decide_ci_routing,
     inspect_docker_status,
+    is_image_pinned,
     local_runners_config_from_plan,
     probe_github_actions_quota,
     render_hourly_runner_schedule,
+    resolve_image_digest,
     run_hourly_resource_check,
     run_runner_feedback_loop,
     sizing_plan_to_dict,
@@ -89,7 +103,7 @@ from vanilla.routines import (
     run_weekly_ceo,
     run_weekly_research,
 )
-from vanilla.safety import install_git_safety_hooks, scan_for_secrets_and_pii
+from vanilla.safety import evaluate_pre_push, install_git_safety_hooks, scan_for_secrets_and_pii
 from vanilla.skills_manager import (
     list_builtin_skills,
     render_active_skills_block,
@@ -131,6 +145,7 @@ safety_app = typer.Typer(help="Secret & PII Leak Guard: scan & block leaked API 
 resources_app = typer.Typer(help="Resource Monitor, Auto-Throttle (Gaming Mode) & Task-Manager diagnostics.")
 runners_app = typer.Typer(help="Local Docker GitHub Actions runners: sizing, cloud-first fallback router & auto-throttle.")
 improve_app = typer.Typer(help="User improvement requests and autonomous observer proposals.")
+delivery_app = typer.Typer(help="Delivery ground rules: protect the main branch, limit what agents can push.")
 
 app.add_typer(design_app, name="design", rich_help_panel="Design, Safety & Hardware")
 app.add_typer(safety_app, name="safety", rich_help_panel="Design, Safety & Hardware")
@@ -142,6 +157,7 @@ app.add_typer(coord_app, name="coordinator", rich_help_panel="Advanced / Automat
 app.add_typer(routine_app, name="routine", rich_help_panel="Advanced / Automation")
 app.add_typer(account_app, name="account", rich_help_panel="Advanced / Automation")
 app.add_typer(ops_app, name="ops", rich_help_panel="Advanced / Automation")
+app.add_typer(delivery_app, name="delivery", rich_help_panel="Advanced / Automation")
 app.add_typer(skills_app, name="skills", rich_help_panel="Advanced / Automation")
 app.add_typer(context_app, name="context", rich_help_panel="Advanced / Automation")
 app.add_typer(mcp_app, name="mcp", rich_help_panel="Advanced / Automation")
@@ -475,6 +491,27 @@ def cmd_safety_install_hook(
         console.print(f"  - {h}")
 
 
+@safety_app.command("pre-push")
+def cmd_safety_pre_push(
+    path: Path | None = typer.Argument(None, help="Git repository path (defaults to the current directory)."),
+) -> None:
+    """Lane push guard, called by the Git `pre-push` hook. Reads the pushed refs from standard input."""
+    import sys
+
+    cfg = load_config()
+    refusals = evaluate_pre_push(
+        path or Path.cwd(),
+        sys.stdin.read(),
+        default_branch=cfg.project.default_branch if cfg.project else "main",
+        gated_patterns=list(cfg.project.owner_gated_paths) if cfg.project else [],
+    )
+    if not refusals:
+        return
+    for reason in refusals:
+        console.print(f"[red]Push stopped:[/red] {reason}")
+    raise typer.Exit(code=2)
+
+
 @app.command("benchmark", rich_help_panel="Design, Safety & Hardware")
 def cmd_benchmark(
     save: bool = typer.Option(False, "--save", help="Save measured benchmark & optimal Librarian profile into `~/.vanilla/config.yaml`."),
@@ -690,6 +727,35 @@ def cmd_runners_generate() -> None:
     out = write_runners_compose(cfg)
     console.print(f"[green]Local Docker runner compose file written:[/green] {out}")
     console.print("Export `GITHUB_RUNNER_TOKEN` and run: `docker compose -f " + str(out) + " up -d`")
+    if not is_image_pinned(cfg.local_runners.docker_image):
+        console.print(
+            f"[yellow]The runner image `{cfg.local_runners.docker_image}` is a moving tag.[/yellow] "
+            "Run `vanilla runners pin --pull` to lock it to an exact version."
+        )
+
+
+@runners_app.command("pin")
+def cmd_runners_pin(
+    pull: bool = typer.Option(False, "--pull", help="Download the image first if it is not on this computer yet."),
+) -> None:
+    """Lock the local runner image to an exact digest so the code that runs your CI cannot change silently."""
+    cfg = load_config()
+    image = cfg.local_runners.docker_image
+    if is_image_pinned(image):
+        console.print(f"[green]Already locked:[/green] {image}")
+        return
+    pinned = resolve_image_digest(image, pull=pull)
+    if not pinned:
+        console.print(
+            f"[yellow]Could not read a digest for `{image}`.[/yellow] Docker must be running and the image "
+            "must be downloaded — try `vanilla runners pin --pull`."
+        )
+        raise typer.Exit(code=1)
+    cfg.local_runners.docker_image = pinned
+    save_config(cfg)
+    console.print(f"[green]Runner image locked:[/green] {pinned}")
+    if cfg.local_runners.enabled:
+        console.print(f"Compose file updated: {write_runners_compose(cfg)}")
 
 
 @runners_app.command("sync")
@@ -1246,6 +1312,80 @@ def cmd_auth(
                     expand=False,
                 )
             )
+
+
+def _print_delivery_checklist(items: list[ReadinessItem]) -> None:
+    badges = {
+        "ok": "[green]OK[/green]",
+        "todo": "[yellow]TO DO[/yellow]",
+        "unknown": "[yellow]UNKNOWN[/yellow]",
+        "n/a": "[dim]n/a[/dim]",
+    }
+    table = Table(title="Delivery Ground Rules")
+    table.add_column("Rule", style="bold")
+    table.add_column("Status")
+    table.add_column("Details")
+    table.add_column("How to fix")
+    for item in items:
+        table.add_row(item.name, badges.get(item.status, item.status), item.detail, item.fix)
+    console.print(table)
+
+
+@delivery_app.command("status")
+def cmd_delivery_status() -> None:
+    """Show whether the ground rules for agent push authority are in place. Changes nothing."""
+    items = phase0_readiness(load_config())
+    _print_delivery_checklist(items)
+    if readiness_ok(items):
+        console.print("[green]All ground rules are in place.[/green]")
+    else:
+        console.print("Run `vanilla delivery setup --apply` to put the missing rules in place.")
+
+
+@delivery_app.command("setup")
+def cmd_delivery_setup(
+    apply: bool = typer.Option(
+        False,
+        "--apply",
+        help="Install lane push guards and add the GitHub rule that blocks force pushes to and deletion of the main branch.",
+    ),
+) -> None:
+    """Put the delivery ground rules in place (dry run unless `--apply`)."""
+    cfg = load_config()
+    if not apply:
+        _print_delivery_checklist(phase0_readiness(cfg))
+        console.print(
+            "Dry run — nothing was changed. `--apply` installs the lane push guards on this computer and adds "
+            "one rule on GitHub: the main branch can no longer be force-pushed or deleted, by anyone."
+        )
+        return
+
+    for lane_name, outcome in install_lane_push_guards(cfg).items():
+        console.print(f"Lane '{lane_name}' push guard: {outcome}")
+    result = apply_main_protection(cfg)
+    colour = "green" if result["ok"] else "yellow"
+    console.print(f"[{colour}]Main branch protection:[/{colour}] {result['detail']}")
+
+    items = phase0_readiness(cfg)
+    _print_delivery_checklist(items)
+    if not readiness_ok(items):
+        raise typer.Exit(code=1)
+
+
+@delivery_app.command("token")
+def cmd_delivery_token() -> None:
+    """Store the limited GitHub key that agents use instead of your own login (typed hidden, saved in ~/.vanilla/.env)."""
+    console.print(
+        "Create a fine-grained GitHub token for this one repository that can read and write code, pull "
+        "requests and issues, and read Actions — and nothing else (no secrets, no settings, no admin)."
+    )
+    token = typer.prompt("Paste the token", hide_input=True)
+    try:
+        env_path = save_agent_github_token(token)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[green]Saved privately in {env_path}.[/green] Lane agents will use it from their next run.")
 
 
 @app.command("explain", rich_help_panel="Everyday Cockpit")

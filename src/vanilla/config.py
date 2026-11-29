@@ -457,6 +457,9 @@ class LocalRunnersConfig(BaseModel):
     container_prefix: str = "vanilla-gha-runner"
     labels: list[str] = Field(default_factory=lambda: ["self-hosted", "vanilla-local"])
     ephemeral: bool = True
+    # Off by default: mounting the host Docker socket lets any CI job (including a bad dependency's
+    # install script) control Docker on this computer. Turn on only if CI must build images or use `services:`.
+    allow_docker_in_jobs: bool = False
     throttle_feedback_enabled: bool = True
     disable_on_standstill: bool = True  # `docker stop` frees 100% RAM/CPU/GPU; `docker start` re-enables
     hourly_check_enabled: bool = True

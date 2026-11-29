@@ -7,6 +7,7 @@ files, emails, phone numbers, or real medical/personal data (PHI/PII) to GitHub.
 
 from __future__ import annotations
 
+import os
 import re
 import stat
 import subprocess
@@ -320,39 +321,270 @@ def scan_for_secrets_and_pii(
     }
 
 
-def render_git_safety_hook(*, strict: bool = True) -> str:
-    """Render a cross-platform POSIX Git pre-commit/pre-push hook (works on Linux, macOS, and Git for Windows)."""
+def render_git_safety_hook(
+    *,
+    strict: bool = True,
+    hook: str = "pre-commit",
+    scan: bool = True,
+) -> str:
+    """Render a cross-platform POSIX Git pre-commit/pre-push hook (works on Linux, macOS, and Git for Windows).
+
+    `hook="pre-push"` appends the lane push guard, which only acts while `VANILLA_LANE` is set.
+    `scan=False` renders the push guard alone, without the Secret & PII scan.
+    """
     strict_flag = " --strict" if strict else ""
     py = sys.executable.replace("\\", "/")
-    return (
-        "#!/bin/sh\n"
-        "# Installed by Vanilla Secret & PII Leak Guard (blocks API keys, passwords, emails & medical/personal data)\n"
-        "set -eu\n"
-        'REPO_ROOT="$(git rev-parse --show-toplevel)"\n'
-        "if command -v vanilla >/dev/null 2>&1; then\n"
-        f'  vanilla safety check "$REPO_ROOT"{strict_flag}\n'
-        "else\n"
-        f'  "{py}" -m vanilla.cli safety check "$REPO_ROOT"{strict_flag}\n'
-        "fi\n"
-    )
+    lines = [
+        "#!/bin/sh",
+        "# Installed by Vanilla Secret & PII Leak Guard (blocks API keys, passwords, emails & medical/personal data)",
+        "set -eu",
+        'REPO_ROOT="$(git rev-parse --show-toplevel)"',
+    ]
+    if hook == "pre-push":
+        # Git passes the refs being pushed on stdin; read them before anything else can consume it.
+        lines.append('PUSH_REFS="$(cat)"')
+    if scan:
+        lines += [
+            "if command -v vanilla >/dev/null 2>&1; then",
+            f'  vanilla safety check "$REPO_ROOT"{strict_flag}',
+            "else",
+            f'  "{py}" -m vanilla.cli safety check "$REPO_ROOT"{strict_flag}',
+            "fi",
+        ]
+    if hook == "pre-push":
+        lines += [
+            PUSH_GUARD_MARKER,
+            f'if [ -n "${{{LANE_ENV_VAR}:-}}" ]; then',
+            "  if command -v vanilla >/dev/null 2>&1; then",
+            '    printf \'%s\\n\' "$PUSH_REFS" | vanilla safety pre-push "$REPO_ROOT"',
+            "  else",
+            f'    printf \'%s\\n\' "$PUSH_REFS" | "{py}" -m vanilla.cli safety pre-push "$REPO_ROOT"',
+            "  fi",
+            "fi",
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def _git_hooks_dir(repo_path: Path) -> Path:
+    """Locate the hooks directory for a normal checkout or a linked worktree."""
+    resolved = repo_path.expanduser().resolve()
+    if (resolved / ".git").is_dir():
+        return resolved / ".git" / "hooks"
+    rc, out = _git_text(resolved, "rev-parse", "--git-path", "hooks")
+    if rc != 0 or not out:
+        raise FileNotFoundError(f"Not a Git repository: {resolved}")
+    hooks = Path(out)
+    return hooks if hooks.is_absolute() else (resolved / hooks)
+
+
+def _write_hook(hook_file: Path, script: str) -> None:
+    hook_file.parent.mkdir(parents=True, exist_ok=True)
+    hook_file.write_text(script, encoding="utf-8", newline="\n")
+    try:
+        mode = hook_file.stat().st_mode
+        hook_file.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    except OSError:
+        pass
 
 
 def install_git_safety_hooks(repo_path: Path, *, strict: bool = True) -> list[Path]:
-    """Install executable `.git/hooks/pre-commit` and `.git/hooks/pre-push` Secret & PII Leak Guards."""
-    resolved = repo_path.expanduser().resolve()
-    hooks_dir = resolved / ".git" / "hooks"
-    if not (resolved / ".git").is_dir():
-        raise FileNotFoundError(f"Not a Git repository: {resolved}")
-    hooks_dir.mkdir(parents=True, exist_ok=True)
-    script = render_git_safety_hook(strict=strict)
+    """Install executable `pre-commit` and `pre-push` Secret & PII Leak Guards (pre-push includes the lane push guard)."""
+    hooks_dir = _git_hooks_dir(repo_path)
     installed: list[Path] = []
     for hook_name in ("pre-commit", "pre-push"):
         hook_file = hooks_dir / hook_name
-        hook_file.write_text(script, encoding="utf-8")
-        try:
-            mode = hook_file.stat().st_mode
-            hook_file.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-        except OSError:
-            pass
+        _write_hook(hook_file, render_git_safety_hook(strict=strict, hook=hook_name))
         installed.append(hook_file)
     return installed
+
+
+# ---------------------------------------------------------------------------
+# Owner-gated paths & lane push guard
+# ---------------------------------------------------------------------------
+
+LANE_ENV_VAR = "VANILLA_LANE"
+ALLOW_GATED_ENV_VAR = "VANILLA_ALLOW_GATED"
+PUSH_GUARD_MARKER = "# vanilla-lane-push-guard"
+VANILLA_HOOK_SIGNATURE = "Installed by Vanilla"
+_ZERO_SHA_RE = re.compile(r"^0+$")
+
+
+def _git_text(repo: Path, *args: str) -> tuple[int, str]:
+    try:
+        proc = subprocess.run(
+            ["git", "--no-optional-locks", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        return proc.returncode, (proc.stdout or "").strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return 1, ""
+
+
+def _gate_regex(pattern: str) -> re.Pattern[str]:
+    """Translate a gated-path glob (`**` spans folders, `*` stays inside one) into a regex."""
+    pat = pattern.strip().replace("\\", "/").lstrip("/")
+    out: list[str] = []
+    i = 0
+    while i < len(pat):
+        if pat.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pat.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pat[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pat[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pat[i]))
+            i += 1
+    return re.compile("^" + "".join(out) + "$")
+
+
+def match_gated_paths(paths: list[str], patterns: list[str]) -> list[str]:
+    """Return the changed paths that fall under any owner-gated glob, sorted and de-duplicated."""
+    regexes = [_gate_regex(p) for p in patterns if p and p.strip()]
+    hits = {
+        norm
+        for norm in (p.strip().replace("\\", "/").lstrip("/") for p in paths)
+        if norm and any(rx.match(norm) for rx in regexes)
+    }
+    return sorted(hits)
+
+
+def snapshot_branch_heads(repo: Path) -> dict[str, str]:
+    """Map every local branch ref to its commit, so a later call can tell what an agent run changed."""
+    rc, out = _git_text(repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads")
+    if rc != 0:
+        return {}
+    heads: dict[str, str] = {}
+    for line in out.splitlines():
+        ref, _, sha = line.partition(" ")
+        if ref and sha:
+            heads[ref] = sha
+    return heads
+
+
+def files_changed_since(repo: Path, heads_before: dict[str, str], head_before: str) -> list[str]:
+    """List files changed by commits on new or moved local branches, plus uncommitted and untracked files."""
+    changed: set[str] = set()
+    for ref, sha in snapshot_branch_heads(repo).items():
+        old = heads_before.get(ref) or head_before
+        if not old or old == sha:
+            continue
+        rc, out = _git_text(repo, "diff", "--name-only", f"{old}...{sha}")
+        if rc == 0:
+            changed.update(ln for ln in out.splitlines() if ln.strip())
+    for args in (("diff", "--name-only", "HEAD"), ("ls-files", "--others", "--exclude-standard")):
+        rc, out = _git_text(repo, *args)
+        if rc == 0:
+            changed.update(ln for ln in out.splitlines() if ln.strip())
+    return sorted(changed)
+
+
+def evaluate_pre_push(
+    repo: Path,
+    stdin_text: str,
+    *,
+    default_branch: str,
+    gated_patterns: list[str],
+    env: dict[str, str] | None = None,
+) -> list[str]:
+    """Decide whether a lane may make this push. Returns plain-English refusals (empty list = allowed).
+
+    Only acts while `VANILLA_LANE` is set, which lanes do for every agent run, so the owner's own
+    pushes are never affected. It catches agent mistakes; it is not a security boundary.
+    """
+    environ = os.environ if env is None else env
+    lane = environ.get(LANE_ENV_VAR, "").strip()
+    if not lane:
+        return []
+    allow_gated = environ.get(ALLOW_GATED_ENV_VAR) == "1"
+    protected_ref = f"refs/heads/{default_branch}"
+    refusals: list[str] = []
+
+    for line in stdin_text.splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        local_sha, remote_ref, remote_sha = parts[1:4]
+        if remote_ref == protected_ref:
+            refusals.append(
+                f"Lane '{lane}' may not push to `{default_branch}`. Push your own branch instead; "
+                "the Coordinator integrates finished work."
+            )
+            continue
+        if allow_gated or _ZERO_SHA_RE.match(local_sha):
+            continue
+
+        rc, out = (1, "")
+        if not _ZERO_SHA_RE.match(remote_sha):
+            rc, out = _git_text(repo, "diff", "--name-only", remote_sha, local_sha)
+        if rc != 0:
+            # New branch, or the remote commit is not available locally: look at commits no remote has yet.
+            rc, out = _git_text(
+                repo, "log", "--name-only", "--pretty=format:", local_sha, "--not", "--remotes"
+            )
+        if rc != 0:
+            continue
+        gated = match_gated_paths(out.splitlines(), gated_patterns)
+        if gated:
+            refusals.append(
+                f"Lane '{lane}' changed owner-gated file(s): {', '.join(gated)}. "
+                "These need the owner's approval, so this push was stopped."
+            )
+    return refusals
+
+
+def _read_pre_push_hook(repo_path: Path) -> tuple[str, Path | None, str]:
+    """Return (state, hook file, hook text). State: present | absent | outdated | foreign | not_git."""
+    try:
+        hook_file = _git_hooks_dir(repo_path) / "pre-push"
+    except FileNotFoundError:
+        return "not_git", None, ""
+    if not hook_file.exists():
+        return "absent", hook_file, ""
+    try:
+        existing = hook_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return "foreign", hook_file, ""
+    if PUSH_GUARD_MARKER in existing:
+        return "present", hook_file, existing
+    if VANILLA_HOOK_SIGNATURE in existing:
+        return "outdated", hook_file, existing
+    return "foreign", hook_file, existing
+
+
+def lane_push_guard_state(repo_path: Path) -> str:
+    """Read-only: is the lane push guard in this folder's `pre-push` hook?
+
+    Returns "present", "absent", "outdated" (an older Vanilla hook without the guard),
+    "foreign" (someone else's hook), or "not_git".
+    """
+    return _read_pre_push_hook(repo_path)[0]
+
+
+def ensure_lane_push_guard(repo_path: Path) -> str:
+    """Make sure a lane folder's `pre-push` hook carries the lane push guard.
+
+    Returns "installed", "present", "foreign" (someone else's hook; left untouched), or "not_git".
+    """
+    state, hook_file, existing = _read_pre_push_hook(repo_path)
+    if hook_file is None or state in ("present", "foreign", "not_git"):
+        return state
+    if state == "absent":
+        _write_hook(hook_file, render_git_safety_hook(hook="pre-push", scan=False))
+    else:
+        # An older Vanilla scan-only hook: keep its scan and strictness, add the guard.
+        _write_hook(
+            hook_file,
+            render_git_safety_hook(strict="--strict" in existing, hook="pre-push", scan=True),
+        )
+    return "installed"

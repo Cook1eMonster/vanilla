@@ -31,8 +31,9 @@ src/vanilla/
 ├── studio.py             Vanilla Studio Home Page terminal, OpenSpec proposal/tasks compiler, and background Coordinator inbox
 ├── design_canvas.py      <=3 UI inspiration sites, 01/02/03 animation loader, Figma-style local HTTP mockup canvas & Kanban board HTML
 ├── factory_runner.py     Goal->MVP blueprint reconciliation and one-command `vanilla go [--autopilot]` factory launcher with completion report & chime
-├── safety.py             Do-No-Harm policy rules and offline secret/PII leak scanner (`vanilla safety check` + automatic pre-flight guard in `vanilla go`)
-├── credentials.py        Non-agentic Anthropic & Google auth detection, account guides, and chmod-600 `~/.vanilla/.env` storage
+├── safety.py             Do-No-Harm policy rules, offline secret/PII leak scanner (`vanilla safety check` + automatic pre-flight guard in `vanilla go`), owner-gated path matching, and the lane pre-push guard
+├── delivery.py           Delivery ground rules: default-branch ruleset (no force push / deletion), lane push-guard install, and the `vanilla delivery status|setup|token` readiness checklist
+├── credentials.py        Non-agentic Anthropic & Google auth detection, account guides, chmod-600 `~/.vanilla/.env` storage, and the scoped GitHub token injected into agent runs
 ├── onboarding/
 │   ├── state.py          OnboardingState TypedDict & strict prerequisite invariant guards (2 phases, 14 ordered steps)
 │   ├── explainer.py      Level-adapted step blurbs (`noob`|`normal`|`pro`), plain-English glossary & Phase 2 AI Q&A
@@ -72,3 +73,4 @@ src/vanilla/
    - **Acyclic DAG**: `Librarian -> Researcher -> Accountant -> CEO (<=2 bounded retours) -> Coordinator -> Human`. No open agent-to-agent chatrooms.
    - **Evidence-first & dual-fix rule**: Deterministic collectors gather facts before any model speaks; every self-audit gap requires evidence, an immediate fix, and a structural prevention.
    - **Immutable harness & human circuit breaker**: Weekly agents cannot edit `src/vanilla/`, cannot push/merge code, and cannot modify build queues without explicit owner approval.
+6. **Owner-gated paths are enforced in code, not only in prompts.** After every lane item, Python compares what the agent changed against `project.owner_gated_paths` (default: `.github/workflows/**`, `infra/**`, `deploy/**`) and pauses the lane on a match. A `pre-push` guard, active only while `VANILLA_LANE` is set, refuses lane pushes to the default branch or of gated files. Both catch agent mistakes; the hard boundary is the GitHub ruleset from `vanilla delivery setup --apply` and the scoped agent token. See [docs/design/agent-managed-cicd.md](docs/design/agent-managed-cicd.md).
