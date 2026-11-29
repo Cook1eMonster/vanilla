@@ -26,7 +26,7 @@ Done means: a person can double-click the Desktop shortcut, the Librarian starts
 
 ## Before you start, check
 
-1. `git log --oneline -5` in the Vanilla folder shows the commit "Let Vanilla install, configure and start the GPU Librarian itself". If not, the work is not merged yet: ask the owner which branch to use.
+1. The file `src/vanilla/managed_librarian.py` exists in the Vanilla folder. If it does not, this copy predates the work (it was probably cloned from `main` before the pull request was merged): ask the owner which branch to use.
 2. After step 4 below, `grep -n pick_device ~/.vanilla/managed-librarian/librarian-mcp/src/librarian/engine.py` finds a match. If it does not, the Librarian's Apple Silicon change is not on its `main` yet, and `uv sync` will fail on a Mac for that reason alone. Say so and stop; do not work around it.
 
 ## Steps
