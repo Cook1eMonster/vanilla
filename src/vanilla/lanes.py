@@ -30,8 +30,12 @@ from vanilla.safety import (
     match_gated_paths,
     snapshot_branch_heads,
 )
+from vanilla.studio import notes_model_for
 from vanilla.tools.external_librarian import external_librarian_for
 from vanilla.tools.librarian import BuiltinLibrarian
+
+ROUTINE_LIGHT_KINDS = {"check", "doc", "docs", "chore", "test", "tests", "small", "plan"}
+_ROUTINE_DESC_PREFIX_RE = re.compile(r"^(?:docs?|chore|test|tests|ci|style)\s*:", re.IGNORECASE)
 
 QUEUE_LINE_RE = re.compile(
     r"^- \[ \] (\S+)\s*\|\s*(build|check)\s*\|\s*([^\s:|]+)(?::([^\s|]+))?\s*\|\s*(.+)$"
@@ -48,6 +52,31 @@ class QueueItem:
     effort: str
     description: str
     is_hold: bool = False
+
+
+def resolve_lane_model(
+    cfg: VanillaConfig,
+    lane: LaneConfig,
+    item: QueueItem,
+    agent: AgentName,
+    *,
+    failed_over: bool = False,
+) -> str:
+    """Choose the model for one lane item.
+
+    Explicit queue or lane overrides always win. When an item leaves the model as `default`,
+    routine/check/docs/chore items automatically route to the lighter cloud model (Sonnet /
+    Gemini Flash) so heavy reasoning allowances (Opus/Fable) stay reserved for hard builds.
+    """
+    if failed_over:
+        return ""
+    if item.model:
+        return item.model
+    if lane.default_model:
+        return lane.default_model
+    if item.kind.lower() in ROUTINE_LIGHT_KINDS or _ROUTINE_DESC_PREFIX_RE.match(item.description.strip()):
+        return notes_model_for(cfg, agent)
+    return ""
 
 
 def parse_queue(queue_path: Path) -> tuple[list[QueueItem], int, int]:
@@ -343,7 +372,7 @@ def run_lane(
             break
 
         backend = get_backend(active_agent)
-        model = "" if failed_over_on_item else (nxt.model or lane.default_model)
+        model = resolve_lane_model(cfg, lane, nxt, active_agent, failed_over=failed_over_on_item)
         effort = "" if failed_over_on_item else (nxt.effort or lane.default_effort)
         pr_gate = (
             "Before pushing or opening your PR, you MUST run (1) code simplification on the pending diff "
@@ -354,6 +383,13 @@ def run_lane(
         openspec_note = (
             "Follow OpenSpec (`openspec/specs/` and `openspec/changes/`) for any behavior change. "
             if cfg.tools.enforce_openspec
+            else ""
+        )
+        librarian_note = (
+            "Load and use Vanilla's Librarian MCP tools (`search_code`, `search_specs`, `search_docs`, "
+            "`find_symbol`, `find_callers`, `related_files`) FIRST to locate code, specs, callers, and related tests "
+            "instead of running broad `grep`/`rg`/`find` searches in the shell. "
+            if cfg.tools.librarian_mode != "disabled"
             else ""
         )
         web_note = (
@@ -368,6 +404,9 @@ def run_lane(
             f"Queue file: {lane.queue_file}. Item: {nxt.item_id} ({nxt.kind}). The task is in the <task> block.\n"
             f"{tagged('task', nxt.description)}\n"
             "Do ONLY this item. Never modify another lane's folder or queue. "
+            f"{librarian_note}"
+            "Run targeted local tests in the foreground (never background-and-poll with `sleep`/`tail`), "
+            "and wait for PR checks in one blocking command. "
             "Use the clock and calculator MCP tools for any time or math. "
             f"{openspec_note}{web_note}{pr_gate}{extra_note}"
             "If you are unsure about an external library, API, or fact, use the Researcher (`research_topic`) instead of guessing. "

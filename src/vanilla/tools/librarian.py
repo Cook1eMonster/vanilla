@@ -332,6 +332,54 @@ class BuiltinLibrarian:
                 break
         return hits
 
+    def search_specs(self, query: str, limit: int | None = None) -> list[dict[str, object]]:
+        """Search OpenSpec proposals, requirements, and scenarios."""
+        return self.search_files(query, kinds=("spec",), exclude_tests=False, limit=limit)
+
+    def find_callers(self, name: str, limit: int = 15) -> list[dict[str, object]]:
+        """Find call sites for `name` across indexed code/tests, excluding its own definition line."""
+        clean = name.strip()
+        if not clean or not self.db_path.exists():
+            return []
+        fts_q = self._fts_query(clean)
+        con = _connect(self.db_path)
+        try:
+            rows = con.execute(
+                """
+                SELECT f.path, f.kind, f.content
+                FROM files_fts
+                JOIN files f ON f.path = files_fts.path
+                WHERE files_fts MATCH ? AND f.kind IN ('app', 'code', 'test')
+                ORDER BY bm25(files_fts)
+                LIMIT ?
+                """,
+                (fts_q, max(limit * 3, 25)),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        finally:
+            con.close()
+
+        call_re = re.compile(rf"\b{re.escape(clean)}\s*\(")
+        def_re = re.compile(rf"^\s*(?:async\s+)?(?:def|class|function|fn|func)\s+{re.escape(clean)}\b")
+        hits: list[dict[str, object]] = []
+        for row in rows:
+            for idx, line in enumerate(row["content"].splitlines(), start=1):
+                if def_re.match(line):
+                    continue
+                if call_re.search(line):
+                    hits.append(
+                        {
+                            "path": row["path"],
+                            "kind": row["kind"],
+                            "line_no": idx,
+                            "line": line.strip()[:160],
+                        }
+                    )
+                    if len(hits) >= limit:
+                        return hits
+        return hits
+
     def find_symbol(self, name: str, limit: int = 12) -> list[dict[str, object]]:
         if not self.db_path.exists():
             return []

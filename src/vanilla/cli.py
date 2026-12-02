@@ -731,7 +731,11 @@ def cmd_projects_add(
         agent=cfg.user.primary_agent,
         test_workers=cfg.hardware.recommended_test_workers,
     )
-    cfg.register_project(proj, lanes=[default_lane], activate=use)
+    try:
+        cfg.register_project(proj, lanes=[default_lane], activate=use)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
     save_config(cfg)
     apply_generated_files(cfg)
 

@@ -320,6 +320,21 @@ def build_mcp_server(
         _track("search_docs", label, len(hits), t0)
         return json.dumps(hits, indent=2) if hits else "No matching docs or specs found."
 
+    @mcp.tool(
+        description="Search OpenSpec proposals, requirements, and scenarios (forwards to GPU librarian-mcp if running, else built-in SQLite)."
+    )
+    def search_specs(query: str, limit: int = 8, project: str | None = None) -> str:
+        t0 = time.monotonic()
+        forwarded = _forward("search_specs", {"query": query, "limit": limit}, query, t0, project=project)
+        if forwarded is not None:
+            return forwarded
+        lib = _librarian_for(config, resolved_home, project=project)
+        if not lib:
+            return "Librarian is disabled or no project is configured."
+        hits = lib.search_specs(query, limit=limit)
+        _track("search_specs", query, len(hits), t0)
+        return json.dumps(hits, indent=2) if hits else "No matching specs found."
+
     @mcp.tool(description="Search git commit history to learn why code or safeguards exist.")
     def search_history(query: str, limit: int = 8, project: str | None = None) -> str:
         t0 = time.monotonic()
@@ -345,6 +360,19 @@ def build_mcp_server(
         hits = lib.find_symbol(name, limit=limit)
         _track("find_symbol", name, len(hits), t0)
         return json.dumps(hits, indent=2) if hits else f"Symbol '{name}' not found."
+
+    @mcp.tool(description="Find call sites for a function or symbol before changing it.")
+    def find_callers(name: str, limit: int = 15, project: str | None = None) -> str:
+        t0 = time.monotonic()
+        forwarded = _forward("find_callers", {"name": name}, name, t0, project=project)
+        if forwarded is not None:
+            return forwarded
+        lib = _librarian_for(config, resolved_home, project=project)
+        if not lib:
+            return "Librarian is disabled or no project is configured."
+        hits = lib.find_callers(name, limit=limit)
+        _track("find_callers", name, len(hits), t0)
+        return json.dumps(hits, indent=2) if hits else f"No call sites found for '{name}'."
 
     @mcp.tool(description="Return the symbol/heading outline of a file with line numbers.")
     def file_outline(path: str, project: str | None = None) -> str:

@@ -263,6 +263,30 @@ def slugify_project_name(name: str) -> str:
     return re.sub(r"[^a-z0-9._-]+", "-", (name or "project").strip().lower()).strip("-") or "project"
 
 
+def _canonical_repo_path(raw: str) -> str:
+    try:
+        resolved = str(Path(raw).expanduser().resolve())
+    except OSError:
+        resolved = str(Path(raw).expanduser())
+    return os.path.normcase(resolved.rstrip("/\\"))
+
+
+def _canonical_remote(raw: str) -> str:
+    """Normalize git remote URLs (HTTPS, SSH, or owner/repo) so duplicates always match."""
+    cleaned = raw.strip().lower().rstrip("/")
+    if cleaned.endswith(".git"):
+        cleaned = cleaned[:-4]
+    ssh = re.match(r"^[^@]+@([^:]+):(.+)$", cleaned)
+    if ssh:
+        return f"{ssh.group(1)}/{ssh.group(2).lstrip('/')}"
+    https = re.match(r"^https?://(?:[^@]+@)?(.+)$", cleaned)
+    if https:
+        return https.group(1)
+    if "/" in cleaned and "." not in cleaned.split("/", 1)[0]:
+        return f"github.com/{cleaned}"
+    return cleaned
+
+
 class WeeklyRoutineConfig(BaseModel):
     enabled: bool = True
     day_of_week: Literal[
@@ -607,16 +631,49 @@ class VanillaConfig(BaseModel):
         lanes: list[LaneConfig] | None = None,
         activate: bool = True,
     ) -> ProjectConfig:
-        """Register a new project (or update existing by name) with its own isolated lanes & Librarian DB."""
+        """Register a new project (or update existing by name) enforcing strictly one project per repo."""
         self._commit_active_lanes()
+        new_slug = slugify_project_name(proj.name)
+        new_path = _canonical_repo_path(proj.path) if proj.path else ""
+        new_remote = _canonical_remote(proj.remote) if proj.remote else ""
+        for existing in self.projects.values():
+            if existing.name == proj.name or slugify_project_name(existing.name) == new_slug:
+                continue
+            if new_path and existing.path and _canonical_repo_path(existing.path) == new_path:
+                raise ValueError(
+                    f"Repository folder '{proj.path}' is already registered as project '{existing.name}'. "
+                    f"Vanilla enforces one project per repository — switch to it with `vanilla projects use {existing.name}`."
+                )
+            if new_remote and existing.remote and _canonical_remote(existing.remote) == new_remote:
+                raise ValueError(
+                    f"Git repository '{proj.remote}' is already registered as project '{existing.name}'. "
+                    f"Vanilla enforces one project per repository — switch to it with `vanilla projects use {existing.name}`."
+                )
         if lanes is not None:
             proj.lanes = list(lanes)
+        elif not proj.lanes and proj.name in self.projects:
+            proj.lanes = list(self.projects[proj.name].lanes)
         self.projects[proj.name] = proj
         if activate or not self.active_project:
             self.active_project = proj.name
             self.project = proj
             self.lanes = list(proj.lanes)
         return proj
+
+    def find_project_for_path(self, path: str | Path) -> ProjectConfig | None:
+        """Return the single Vanilla project that owns `path` (repo root, subdirectory, lane, or coordinator folder)."""
+        target = _canonical_repo_path(str(path))
+        best: tuple[int, ProjectConfig] | None = None
+        for proj in self.projects.values():
+            roots = [proj.path, proj.coordinator_folder, *(ln.folder for ln in proj.lanes)]
+            for raw in roots:
+                if not raw:
+                    continue
+                root = _canonical_repo_path(raw)
+                if target == root or target.startswith(root + os.sep):
+                    if best is None or len(root) > best[0]:
+                        best = (len(root), proj)
+        return best[1] if best else None
 
     def use_project(self, name: str) -> ProjectConfig:
         """Switch active project, preserving the previous project's lanes and loading the target's."""
