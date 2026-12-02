@@ -20,7 +20,6 @@ import psutil
 
 from vanilla.config import VanillaConfig, vanilla_home
 from vanilla.discovery import discover_environment, discover_hardware
-from vanilla.local_writer import check_writer
 from vanilla.templates import render_github_ci_workflow
 from vanilla.tools.librarian import BuiltinLibrarian
 
@@ -385,17 +384,6 @@ def run_maintenance_check(
                 area="Core Software",
                 status="ok",
                 plain_summary="git, uv, and openspec are installed.",
-            )
-        )
-
-    # 5b. Local note writer (only when the owner switched it on)
-    if cfg.studio_writer.enabled:
-        ready, detail = check_writer(cfg)
-        findings.append(
-            MaintenanceFinding(
-                area="Local Note Writer",
-                status="ok" if ready else "warn",
-                plain_summary=detail if ready else f"{detail} Studio writes hand-off notes itself until this is fixed.",
             )
         )
 

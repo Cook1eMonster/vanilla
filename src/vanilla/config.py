@@ -505,23 +505,6 @@ class ManagedLibrarianConfig(BaseModel):
     autostart: bool = True  # start it in the background whenever Vanilla opens
 
 
-class StudioWriterConfig(BaseModel):
-    """Optional: a language model running on this computer writes Studio's hand-off notes.
-
-    Off unless `model` is set. It needs Ollama installed and a model already downloaded that fits
-    in this computer's memory beside everything else. When anything is missing or goes wrong, the
-    Studio agent writes the note itself, exactly as it does with this turned off.
-    """
-
-    model: str = ""  # empty = off. An Ollama model name exactly as `ollama list` shows it
-    endpoint: str = "http://127.0.0.1:11434"  # must be this computer: the chat is never sent anywhere else
-    context_tokens: int = Field(default=16384, ge=4096, le=131072)  # how much chat the model reads; more needs more memory
-
-    @property
-    def enabled(self) -> bool:
-        return bool(self.model.strip())
-
-
 class UserProfile(BaseModel):
     owner_name: str = ""
     about: str = ""
@@ -554,7 +537,6 @@ class VanillaConfig(BaseModel):
     local_runners: LocalRunnersConfig = Field(default_factory=LocalRunnersConfig)
     launcher: LauncherConfig = Field(default_factory=LauncherConfig)
     managed_librarian: ManagedLibrarianConfig = Field(default_factory=ManagedLibrarianConfig)
-    studio_writer: StudioWriterConfig = Field(default_factory=StudioWriterConfig)
 
     @model_validator(mode="after")
     def _sync_projects_registry(self) -> VanillaConfig:

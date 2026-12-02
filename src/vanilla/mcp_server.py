@@ -43,7 +43,6 @@ from vanilla.local_runners import (
     sizing_plan_to_dict,
     sync_runners_with_throttle,
 )
-from vanilla.local_writer import discard_draft, draft_handoff, load_draft
 from vanilla.metrics import metrics_db_path, record_tool_call, summarize_metrics
 from vanilla.observer import add_improvement, ledger_db_path, list_improvements, observe_workflow
 from vanilla.ops import inspect_production_ops, run_maintenance_check, setup_ops_service
@@ -642,41 +641,17 @@ def build_mcp_server(
         return json.dumps({"capsule_path": str(path), "resume_command": "vanilla home --resume"}, indent=2)
 
     @mcp.tool(
-        description=(
-            "Compile an agreed Studio idea into clean OpenSpec (proposal.md + atomic 20%-40% tasks.md) and drop it "
-            "into the background Coordinator's inbox. Pass `summary` and `tasks`, or a `draft_id` from "
-            "`studio_draft_handoff` once the user has agreed to that draft (then `summary`, `tasks` and `non_goals` "
-            "are only needed for a part you are correcting)."
-        )
+        description="Compile an agreed Studio idea into clean OpenSpec (proposal.md + atomic 20%-40% tasks.md) and drop it into the background Coordinator's inbox."
     )
     def studio_handoff_to_coordinator(
         slug: str,
         title: str,
-        summary: str = "",
-        tasks: list[str] | None = None,
+        summary: str,
+        tasks: list[str],
         non_goals: list[str] | None = None,
         write_to_repo: bool = False,
-        draft_id: str = "",
     ) -> str:
         t0 = time.monotonic()
-        written_by = "agent"
-        if draft_id:
-            draft = load_draft(draft_id, home=resolved_home)
-            if draft is None:
-                return json.dumps(
-                    {"ok": False, "reason": f"No draft `{draft_id}` is waiting. Pass `summary` and `tasks` instead."},
-                    indent=2,
-                )
-            corrected = bool(summary.strip() or tasks or non_goals is not None)
-            summary = summary.strip() or draft.summary
-            tasks = tasks or draft.tasks
-            non_goals = draft.non_goals if non_goals is None else non_goals
-            written_by = f"{draft.written_by} (corrected by the Studio agent)" if corrected else draft.written_by
-        if not summary.strip() or not tasks:
-            return json.dumps(
-                {"ok": False, "reason": "A hand-off needs a `summary` and at least one task (or a `draft_id`)."},
-                indent=2,
-            )
         ticket = create_openspec_handoff(
             config,
             slug=slug,
@@ -685,55 +660,10 @@ def build_mcp_server(
             tasks=tasks,
             non_goals=non_goals,
             write_to_repo=write_to_repo,
-            written_by=written_by,
             home=resolved_home,
         )
-        if draft_id:
-            discard_draft(draft_id, home=resolved_home)
         _track("studio_handoff_to_coordinator", slug, len(tasks), t0)
         return json.dumps(ticket, indent=2)
-
-    if config.studio_writer.enabled:
-
-        @mcp.tool(
-            description=(
-                "Have the model running on this computer draft the hand-off note from this Studio conversation, "
-                "instead of writing it yourself. `title` names the agreed idea; `focus` is one optional line saying "
-                "which part of the conversation it covers. Nothing is sent to the Coordinator: show the draft to the "
-                "user, then call `studio_handoff_to_coordinator` with its `draft_id`. If `ok` is false, write the "
-                "note yourself."
-            )
-        )
-        def studio_draft_handoff(slug: str, title: str, focus: str = "") -> str:
-            t0 = time.monotonic()
-            result = draft_handoff(config, slug=slug, title=title, focus=focus, home=resolved_home)
-            _track("studio_draft_handoff", slug, 1 if result.ok else 0, t0)
-            if not result.ok or result.draft is None:
-                return json.dumps(
-                    {
-                        "ok": False,
-                        "reason": result.reason,
-                        "next": "Tell the user in one line, then write the hand-off yourself with "
-                        "`studio_handoff_to_coordinator(slug, title, summary, tasks)`.",
-                    },
-                    indent=2,
-                )
-            draft = result.draft
-            return json.dumps(
-                {
-                    "ok": True,
-                    "draft_id": draft.draft_id,
-                    "written_by": draft.written_by,
-                    "title": draft.title,
-                    "summary": draft.summary,
-                    "tasks": draft.tasks,
-                    "non_goals": draft.non_goals,
-                    "next": "Show this draft to the user and check it against what was agreed. On their yes, call "
-                    "`studio_handoff_to_coordinator(slug, title, draft_id=...)`; pass `summary`, `tasks` or "
-                    "`non_goals` only for a part that needs correcting.",
-                },
-                indent=2,
-            )
 
     @mcp.tool(description="List OpenSpec handoff tickets waiting in the active project's background Coordinator inbox.")
     def coordinator_inbox(status: str | None = None) -> str:

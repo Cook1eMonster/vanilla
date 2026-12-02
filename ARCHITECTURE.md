@@ -30,7 +30,6 @@ src/vanilla/
 ├── skills_manager.py     Always-loaded `software-engineer` core skill, dynamic 1-2 skill router, and Anthropic/Google marketplace discovery
 ├── context_manager.py    20%-40% context sweet-spot evaluator and <=80-line clock-stamped handoff capsules for seamless window rotation
 ├── studio.py             Vanilla Studio Home Page terminal, OpenSpec proposal/tasks compiler, and background Coordinator inbox
-├── local_writer.py       Optional: a model on this computer (Ollama) drafts Studio's hand-off note from the saved chat; this-computer-only, refuses rather than trims, falls back to the Studio agent
 ├── design_canvas.py      <=3 UI inspiration sites, 01/02/03 animation loader, Figma-style local HTTP mockup canvas & Kanban board HTML
 ├── factory_runner.py     Goal->MVP blueprint reconciliation and one-command `vanilla go [--autopilot]` factory launcher with completion report & chime
 ├── safety.py             Do-No-Harm policy rules, offline secret/PII leak scanner (`vanilla safety check` + automatic pre-flight guard in `vanilla go`), owner-gated path matching, and the lane pre-push guard
@@ -62,10 +61,8 @@ src/vanilla/
 - `accounting.sqlite` — Monthly expenses, weekly subscription allowance readings, and GitHub Actions minute snapshots.
 - `improvements.sqlite` — Unified backlog of user improvement requests (`source=user`) and observer/self-audit proposals (`source=observer`).
 - `managed-librarian/` — The managed GPU Librarian: its checkout (`librarian-mcp/`), generated `repos.yaml`, index data, and `server.log`. Present only after `vanilla tools librarian install`.
-- `coordinator-inbox/` — Global OpenSpec hand-off tickets & `drafts/` written by the local note writer (never shown in the Coordinator inbox until accepted).
 - `projects/<project>/coordinator-inbox/` — Strictly isolated per-project OpenSpec handoff tickets for the background Coordinator.
 - `projects/<project>/studio/` — Isolated per-project blueprints, interactive browser mockups, and Kanban boards.
-- `studio-session.json` — Which Claude Code session the open Studio window is, written only while the local note writer is switched on.
 - `system-snapshot.json` — Last weekly system check's hardware & software facts (model names and version numbers only; no hostname, user name or paths), plus the snapshot it was compared against.
 - `librarian/<project>.sqlite` — Strictly isolated per-project FTS5 + symbol + git-history index (books from different repos are never mingled).
 - `librarian/shelf-<name>.sqlite` — Isolated `mature`-posture reference shelves (e.g. 212-page `web-guidance`), queried on demand without bloating context.
@@ -92,4 +89,3 @@ src/vanilla/
    - **Agent → code:** a reply the harness acts on is a named tag — `<chain_stop>question</chain_stop>` to pause a lane, `<clarify_librarian>…</clarify_librarian>` for a CEO question, `<strategy>…</strategy>` for the CEO's answer. It is validated (known role, non-empty, bounded length) and fails safe: an empty or cut-off `<chain_stop>` still pauses the lane. The older `CHAIN-STOP:` and `CLARIFY[role]:` lines are still understood.
    - **Code → code:** each weekly role's findings are written beside its report as `gaps-<role>.json`, and the CEO step reads that. The Markdown conclusion is for people and is parsed only when no data file exists.
    - **Anything a person reads stays Markdown.** OpenSpec proposals and task lists stay OpenSpec Markdown.
-   - **Code → local model:** when the optional local note writer drafts a hand-off, the Studio chat goes to it inside a tag it cannot close, and its reply is JSON held to a schema and then checked again in Python. A reply that breaks a limit is refused, never trimmed, and the Studio agent writes the note instead. The chat is only ever sent to this computer. See [docs/dev/local-note-writer.md](docs/dev/local-note-writer.md).
