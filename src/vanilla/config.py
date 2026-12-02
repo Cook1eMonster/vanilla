@@ -505,6 +505,21 @@ class ManagedLibrarianConfig(BaseModel):
     autostart: bool = True  # start it in the background whenever Vanilla opens
 
 
+class StudioConfig(BaseModel):
+    """Cloud model preferences for Vanilla Studio & hand-off notes.
+
+    Defaults to Claude Sonnet (and Gemini Flash on Gemini) so brainstorming and
+    OpenSpec hand-off notes never burn heavy reasoning allowances (Opus/Fable).
+    """
+
+    notes_models: dict[str, str] = Field(
+        default_factory=lambda: {
+            "claude": "sonnet",
+            "gemini": "gemini-2.5-flash",
+        }
+    )
+
+
 class UserProfile(BaseModel):
     owner_name: str = ""
     about: str = ""
@@ -537,6 +552,7 @@ class VanillaConfig(BaseModel):
     local_runners: LocalRunnersConfig = Field(default_factory=LocalRunnersConfig)
     launcher: LauncherConfig = Field(default_factory=LauncherConfig)
     managed_librarian: ManagedLibrarianConfig = Field(default_factory=ManagedLibrarianConfig)
+    studio: StudioConfig = Field(default_factory=StudioConfig)
 
     @model_validator(mode="after")
     def _sync_projects_registry(self) -> VanillaConfig:

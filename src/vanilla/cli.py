@@ -134,6 +134,7 @@ from vanilla.skills_manager import (
 from vanilla.studio import (
     create_openspec_handoff,
     list_coordinator_inbox,
+    notes_model_for,
     start_studio,
     update_inbox_ticket,
 )
@@ -476,14 +477,37 @@ def cmd_home(
         False, "--resume", "-r", help="Seamlessly resume from the latest <=80-line Studio handoff capsule in a fresh window."
     ),
     agent: AgentName | None = typer.Option(None, "--agent", help="claude or gemini (default: primary)."),
+    model: str = typer.Option(
+        "", "--model", "-m", help="Override cloud model (default: configured notes model, e.g. sonnet)."
+    ),
     dry_run: bool = typer.Option(False, "--dry-run", help="Print launch command without starting."),
 ) -> None:
     """Open Vanilla Studio — your creative Home Page terminal (keeps Coordinator clean in the background)."""
     cfg = load_config()
-    code, cmd = start_studio(cfg, agent_override=agent, topic=topic, resume=resume, dry_run=dry_run)
+    code, cmd = start_studio(
+        cfg, agent_override=agent, model_override=model, topic=topic, resume=resume, dry_run=dry_run
+    )
     if dry_run:
         console.print(" ".join(cmd))
     raise typer.Exit(code=code)
+
+
+@studio_app.command("model")
+def cmd_studio_model(
+    model: str = typer.Argument("", help="Cloud model for Studio & hand-off notes (e.g. sonnet, opus, gemini-2.5-flash)."),
+    agent: AgentName | None = typer.Option(None, "--agent", help="Which agent's notes model to set (default: primary)."),
+) -> None:
+    """Show or change the cloud model used for Studio & hand-off notes (default: sonnet)."""
+    cfg = load_config()
+    target = agent or cfg.user.primary_agent
+    if not model.strip():
+        console.print(f"Studio notes model ({target.value}): [bold]{notes_model_for(cfg, target)}[/bold]")
+        for name in AgentName:
+            console.print(f"  {name.value}: {notes_model_for(cfg, name)}")
+        return
+    cfg.studio.notes_models[target.value] = model.strip()
+    save_config(cfg)
+    console.print(f"[green]Studio notes model ({target.value}) set to:[/green] {model.strip()}")
 
 
 @studio_app.command("handoff")

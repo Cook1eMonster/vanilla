@@ -16,3 +16,4 @@ def _never_touch_the_real_machine(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("VANILLA_SKIP_DOCKER", "1")
     monkeypatch.setenv("VANILLA_SKIP_INSTALL", "1")
     monkeypatch.setenv("VANILLA_SKIP_EXTERNAL_LIBRARIAN", "1")
+    monkeypatch.setenv("VANILLA_SKIP_CLOUD_NOTES", "1")

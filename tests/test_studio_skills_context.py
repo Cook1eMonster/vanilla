@@ -8,7 +8,7 @@ from pathlib import Path
 from typer.testing import CliRunner
 
 from vanilla.cli import app
-from vanilla.config import ProjectConfig, ProjectType, VanillaConfig
+from vanilla.config import AgentName, ProjectConfig, ProjectType, VanillaConfig
 from vanilla.context_manager import (
     MAX_CAPSULE_LINES,
     evaluate_context_load,
@@ -23,7 +23,9 @@ from vanilla.skills_manager import (
 )
 from vanilla.studio import (
     create_openspec_handoff,
+    draft_cloud_handoff_note,
     list_coordinator_inbox,
+    notes_model_for,
     start_studio,
     update_inbox_ticket,
 )
@@ -161,9 +163,69 @@ def test_studio_openspec_handoff_to_coordinator_inbox_and_cli_mcp(tmp_path: Path
             "context_check",
             "context_save_capsule",
             "studio_handoff_to_coordinator",
+            "studio_draft_handoff_note",
             "coordinator_inbox",
         } <= names
         res = await mcp.call_tool("context_check", {"tokens_used": 300000})
         assert "sweet_spot" in str(res)
 
     asyncio.run(_check())
+
+
+def test_studio_uses_sonnet_by_default_for_notes_and_sessions(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    home = tmp_path / "home"
+    cfg = VanillaConfig(
+        onboarded=True,
+        project=ProjectConfig(name="demo", path=str(repo), project_type=ProjectType.GROWTH),
+    )
+
+    assert notes_model_for(cfg, AgentName.CLAUDE) == "sonnet"
+    assert notes_model_for(cfg, AgentName.GEMINI) == "gemini-2.5-flash"
+
+    rc, cmd = start_studio(cfg, dry_run=True, home=home)
+    assert rc == 0
+    assert "--model" in cmd and cmd[cmd.index("--model") + 1] == "sonnet"
+
+    rc_override, cmd_override = start_studio(cfg, model_override="opus", dry_run=True, home=home)
+    assert rc_override == 0
+    assert cmd_override[cmd_override.index("--model") + 1] == "opus"
+
+    # Respects test safety guard when no ask_fn is injected
+    skipped = draft_cloud_handoff_note(cfg, title="Test", notes="We agreed on a simple login.")
+    assert skipped["ok"] is False and "VANILLA_SKIP_CLOUD_NOTES" in skipped["reason"]
+
+    # Clean JSON draft via Sonnet
+    seen_models: list[str] = []
+
+    def fake_ask(prompt: str, model: str) -> str:
+        seen_models.append(model)
+        assert "<studio_notes>" in prompt
+        return (
+            '```json\n'
+            '{"summary": "Add simple email login.", "tasks": ["Create login form", "Add session cookie"], '
+            '"non_goals": ["No social OAuth yet"]}\n'
+            '```'
+        )
+
+    drafted = draft_cloud_handoff_note(cfg, title="Email Login", notes="Use email magic link.", ask_fn=fake_ask)
+    assert drafted["ok"] is True
+    assert drafted["model"] == "sonnet"
+    assert seen_models == ["sonnet"]
+    assert drafted["tasks"] == ["Create login form", "Add session cookie"]
+
+    # Bad reply fails gracefully
+    bad = draft_cloud_handoff_note(cfg, title="Bad", notes="Notes.", ask_fn=lambda _p, _m: "not json")
+    assert bad["ok"] is False
+
+    # CLI `vanilla studio model` shows and updates the configured model
+    monkeypatch.setenv("VANILLA_HOME", str(home))
+    monkeypatch.setenv("VANILLA_SKIP_GH", "1")
+    assert runner.invoke(app, ["onboard", "--yes", "--project", str(repo), "--no-ai"]).exit_code == 0
+    r_show = runner.invoke(app, ["studio", "model"])
+    assert r_show.exit_code == 0 and "sonnet" in r_show.output
+    r_set = runner.invoke(app, ["studio", "model", "claude-sonnet-4-5"])
+    assert r_set.exit_code == 0 and "claude-sonnet-4-5" in r_set.output
+    r_show2 = runner.invoke(app, ["studio", "model"])
+    assert r_show2.exit_code == 0 and "claude-sonnet-4-5" in r_show2.output

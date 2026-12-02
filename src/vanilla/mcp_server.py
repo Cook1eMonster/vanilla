@@ -59,7 +59,12 @@ from vanilla.skills_manager import (
     route_skills_for_task,
     search_skill_marketplaces,
 )
-from vanilla.studio import create_openspec_handoff, list_coordinator_inbox
+from vanilla.studio import (
+    create_openspec_handoff,
+    draft_cloud_handoff_note,
+    list_coordinator_inbox,
+    notes_model_for,
+)
 from vanilla.tools.calculator import calculate as calc_expr
 from vanilla.tools.clock import clock_diff as diff_clock
 from vanilla.tools.clock import clock_now as now_clock
@@ -664,6 +669,19 @@ def build_mcp_server(
         )
         _track("studio_handoff_to_coordinator", slug, len(tasks), t0)
         return json.dumps(ticket, indent=2)
+
+    @mcp.tool(
+        description=(
+            "Draft a concise OpenSpec hand-off note (summary, atomic tasks, non-goals) from rough Studio notes "
+            "using the configured fast cloud notes model (default: Claude Sonnet / Gemini Flash) to preserve "
+            "heavy-model allowance. Review the draft with the user, then call `studio_handoff_to_coordinator`."
+        )
+    )
+    def studio_draft_handoff_note(title: str, notes: str) -> str:
+        t0 = time.monotonic()
+        res = draft_cloud_handoff_note(config, title=title, notes=notes)
+        _track("studio_draft_handoff_note", notes_model_for(config), 1 if res.get("ok") else 0, t0)
+        return json.dumps(res, indent=2)
 
     @mcp.tool(description="List OpenSpec handoff tickets waiting in the active project's background Coordinator inbox.")
     def coordinator_inbox(status: str | None = None) -> str:

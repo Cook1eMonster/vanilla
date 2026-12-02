@@ -13,7 +13,9 @@ Separates creative exploration from lane execution so the Coordinator NEVER suff
 from __future__ import annotations
 
 import json
+import os
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -22,8 +24,22 @@ from vanilla.agents.base import AgentRunRequest, RunMode
 from vanilla.agents.registry import get_backend
 from vanilla.config import AgentName, VanillaConfig, vanilla_home
 from vanilla.context_manager import latest_capsule
+from vanilla.messages import tagged
 from vanilla.skills_manager import render_active_skills_block, route_skills_for_task
 from vanilla.tools.clock import clock_now
+
+SKIP_CLOUD_NOTES_ENV = "VANILLA_SKIP_CLOUD_NOTES"
+DEFAULT_NOTES_MODELS: dict[str, str] = {
+    "claude": "sonnet",
+    "gemini": "gemini-2.5-flash",
+}
+
+
+def notes_model_for(cfg: VanillaConfig, agent: AgentName | None = None) -> str:
+    """Return the configured cloud model for Studio & hand-off notes (default: Sonnet / Gemini Flash)."""
+    target = agent or cfg.user.primary_agent
+    configured = cfg.studio.notes_models.get(target.value, "").strip()
+    return configured or DEFAULT_NOTES_MODELS[target.value]
 
 
 def inbox_dir(home: Path | None = None, *, project_slug: str | None = None) -> Path:
@@ -234,10 +250,109 @@ def build_studio_prompt(
     )
 
 
+def _extract_json_object(raw: str) -> dict[str, Any] | None:
+    """Extract a JSON object from a cloud model reply (tolerating optional ```json fences)."""
+    text = raw.strip()
+    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL)
+    if fence:
+        text = fence.group(1)
+    else:
+        start, end = text.find("{"), text.rfind("}")
+        if start != -1 and end > start:
+            text = text[start : end + 1]
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def draft_cloud_handoff_note(
+    cfg: VanillaConfig,
+    *,
+    title: str,
+    notes: str,
+    agent_override: AgentName | None = None,
+    model_override: str = "",
+    ask_fn: Callable[[str, str], str | None] | None = None,
+) -> dict[str, Any]:
+    """Use the configured cloud notes model (default: Sonnet) to turn rough notes into a clean OpenSpec handoff draft."""
+    agent_name = agent_override or cfg.user.primary_agent
+    model = model_override.strip() or notes_model_for(cfg, agent_name)
+    if not notes.strip():
+        return {"ok": False, "agent": agent_name.value, "model": model, "reason": "No discussion notes provided."}
+
+    prompt = (
+        "Turn the agreed Studio discussion notes below into a concise OpenSpec hand-off note for the Coordinator.\n"
+        "Return ONLY valid JSON with keys:\n"
+        '  {"summary": "2-4 plain-language sentences", "tasks": ["atomic 20%-40% task", ...], "non_goals": ["guardrail", ...]}\n'
+        "Rules: keep tasks concrete and small (1 to 8 items), keep summary concise, and never invent unagreed requirements.\n"
+        f"Title: {title.strip()}\n\n"
+        f"{tagged('studio_notes', notes.strip())}"
+    )
+
+    if ask_fn is not None:
+        raw = ask_fn(prompt, model)
+    else:
+        if os.environ.get(SKIP_CLOUD_NOTES_ENV, "").strip().lower() in {"1", "true", "yes"}:
+            return {
+                "ok": False,
+                "agent": agent_name.value,
+                "model": model,
+                "reason": f"Skipped cloud notes call because {SKIP_CLOUD_NOTES_ENV}=1.",
+            }
+        backend = get_backend(agent_name)
+        work_dir = Path(cfg.project.path).expanduser() if cfg.project else Path.cwd()
+        if not work_dir.exists():
+            work_dir = Path.cwd()
+        raw = backend.ask_once(prompt, cwd=work_dir, model=model, timeout_sec=60)
+
+    if not raw:
+        return {
+            "ok": False,
+            "agent": agent_name.value,
+            "model": model,
+            "reason": f"Cloud notes model ({agent_name.value}:{model}) did not return a reply.",
+        }
+
+    data = _extract_json_object(raw)
+    if not data:
+        return {
+            "ok": False,
+            "agent": agent_name.value,
+            "model": model,
+            "reason": "Cloud notes reply was not valid JSON.",
+        }
+
+    summary = str(data.get("summary", "")).strip()
+    raw_tasks = data.get("tasks")
+    tasks = [str(t).strip() for t in raw_tasks if str(t).strip()] if isinstance(raw_tasks, list) else []
+    raw_ng = data.get("non_goals")
+    non_goals = [str(ng).strip() for ng in raw_ng if str(ng).strip()] if isinstance(raw_ng, list) else []
+    if not summary or not tasks:
+        return {
+            "ok": False,
+            "agent": agent_name.value,
+            "model": model,
+            "reason": "Draft was missing a summary or tasks list.",
+        }
+
+    return {
+        "ok": True,
+        "agent": agent_name.value,
+        "model": model,
+        "title": title.strip(),
+        "summary": summary,
+        "tasks": tasks,
+        "non_goals": non_goals,
+    }
+
+
 def start_studio(
     cfg: VanillaConfig,
     *,
     agent_override: AgentName | None = None,
+    model_override: str = "",
     topic: str = "",
     resume: bool = False,
     dry_run: bool = False,
@@ -251,10 +366,12 @@ def start_studio(
         work_dir = Path.cwd()
 
     cap = latest_capsule("studio", home=home) if resume else None
+    model = model_override.strip() or notes_model_for(cfg, agent_name)
     req = AgentRunRequest(
         prompt=build_studio_prompt(cfg, topic=topic, capsule_path=cap),
         cwd=work_dir,
         mode=RunMode.INTERACTIVE,
+        model=model,
         session_name="Vanilla-Studio",
     )
     cmd = backend.build_command(req)
