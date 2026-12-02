@@ -22,7 +22,7 @@ from vanilla.accountant import (
     render_accounting_markdown,
 )
 from vanilla.benchmark import format_benchmark_summary
-from vanilla.config import VanillaConfig, load_config, vanilla_home
+from vanilla.config import VanillaConfig, load_config, preset_for, save_config, vanilla_home
 from vanilla.context_manager import evaluate_context_load, save_handoff_capsule
 from vanilla.design_canvas import (
     MockupSpec,
@@ -82,7 +82,11 @@ INSTRUCTIONS = (
 
 
 def _librarian_for(
-    cfg: VanillaConfig, home: Path, *, shelf: str | None = None
+    cfg: VanillaConfig,
+    home: Path,
+    *,
+    shelf: str | None = None,
+    project: str | None = None,
 ) -> BuiltinLibrarian | None:
     if cfg.tools.librarian_mode == "disabled":
         return None
@@ -92,10 +96,13 @@ def _librarian_for(
             return None
         db = home / "librarian" / f"shelf-{shelf}.sqlite"
         return BuiltinLibrarian(shelf_path, db, is_shelf=True)
-    if not cfg.project:
+    target = cfg.get_project(project)
+    if not target:
         return None
-    db = home / "librarian" / f"{cfg.project.name}.sqlite"
-    return BuiltinLibrarian(Path(cfg.project.path), db, preset=cfg.behavior_preset())
+    db = cfg.librarian_db_path(target.name, home=home)
+    if db is None:
+        return None
+    return BuiltinLibrarian(Path(target.path), db, preset=preset_for(target.project_type))
 
 
 MCP_CORE_TOOLS: set[str] = {
@@ -125,6 +132,8 @@ MCP_PROFILES: dict[str, set[str] | None] = {
         "studio_kanban_board",
         "skills_route",
         "skills_search_marketplaces",
+        "projects_list",
+        "projects_switch",
     },
     "ops": MCP_CORE_TOOLS
     | {
@@ -139,6 +148,8 @@ MCP_PROFILES: dict[str, set[str] | None] = {
         "runners_plan",
         "runners_ci_routing",
         "runners_sync_throttle",
+        "projects_list",
+        "projects_switch",
     },
     "full": None,  # all 42 tools
 }
@@ -238,23 +249,36 @@ def build_mcp_server(
         started: float,
         *,
         shelf: str | None = None,
+        project: str | None = None,
     ) -> str | None:
         if external is None:
             return None
-        if shelf and shelf not in external.health().repos:
-            return None  # the server has no collection by that name: use the built-in shelf
-        text = external.call(tool_name, arguments, repo=shelf)
+        target_repo = shelf or project
+        if target_repo and target_repo not in external.health().repos:
+            return None  # the server has no collection by that name: use the built-in isolated DB
+        text = external.call(tool_name, arguments, repo=target_repo)
         if text is not None:
             _track(tool_name, f"gpu:{label}", 1, started)
         return text
 
-    @mcp.tool(description="Search indexed code files (excludes tests by default). Returns paths, line ranges, and excerpts.")
-    def search_code(query: str, exclude_tests: bool = True, limit: int | None = None) -> str:
+    @mcp.tool(description="Search indexed code files for the active project (or pass project='<name>' for another repo's isolated library). Excludes tests by default.")
+    def search_code(
+        query: str,
+        exclude_tests: bool = True,
+        limit: int | None = None,
+        project: str | None = None,
+    ) -> str:
         t0 = time.monotonic()
-        forwarded = _forward("search_code", {"query": query, "exclude_tests": exclude_tests, "limit": limit}, query, t0)
+        forwarded = _forward(
+            "search_code",
+            {"query": query, "exclude_tests": exclude_tests, "limit": limit},
+            query,
+            t0,
+            project=project,
+        )
         if forwarded is not None:
             return forwarded
-        lib = _librarian_for(config, resolved_home)
+        lib = _librarian_for(config, resolved_home, project=project)
         if not lib:
             return "Librarian is disabled or no project is configured. Read files directly."
         hits = lib.search_files(query, kinds=("app", "test"), exclude_tests=exclude_tests, limit=limit)
@@ -262,10 +286,15 @@ def build_mcp_server(
         return json.dumps(hits, indent=2) if hits else "No matching code found."
 
     @mcp.tool(
-        description="Search indexed documentation/specs, OR an isolated Librarian reference shelf "
+        description="Search indexed documentation/specs for the active project (or project='<name>'), OR an isolated Librarian reference shelf "
         "(pass shelf='web-guidance' for on-demand excerpts of the 212-page Modern Web Guidance without bloating context)."
     )
-    def search_docs(query: str, shelf: str | None = None, limit: int | None = None) -> str:
+    def search_docs(
+        query: str,
+        shelf: str | None = None,
+        limit: int | None = None,
+        project: str | None = None,
+    ) -> str:
         t0 = time.monotonic()
         forwarded = _forward(
             "search_docs",
@@ -273,10 +302,11 @@ def build_mcp_server(
             f"shelf:{shelf}:{query}" if shelf else query,
             t0,
             shelf=shelf,
+            project=project,
         )
         if forwarded is not None:
             return forwarded
-        lib = _librarian_for(config, resolved_home, shelf=shelf)
+        lib = _librarian_for(config, resolved_home, shelf=shelf, project=project)
         if not lib:
             if shelf:
                 return f"Librarian shelf '{shelf}' is not installed/configured on disk."
@@ -287,12 +317,12 @@ def build_mcp_server(
         return json.dumps(hits, indent=2) if hits else "No matching docs or specs found."
 
     @mcp.tool(description="Search git commit history to learn why code or safeguards exist.")
-    def search_history(query: str, limit: int = 8) -> str:
+    def search_history(query: str, limit: int = 8, project: str | None = None) -> str:
         t0 = time.monotonic()
-        forwarded = _forward("search_history", {"query": query, "limit": limit}, query, t0)
+        forwarded = _forward("search_history", {"query": query, "limit": limit}, query, t0, project=project)
         if forwarded is not None:
             return forwarded
-        lib = _librarian_for(config, resolved_home)
+        lib = _librarian_for(config, resolved_home, project=project)
         if not lib:
             return "Librarian is disabled or no project is configured."
         hits = lib.search_history(query, limit=limit)
@@ -300,12 +330,12 @@ def build_mcp_server(
         return json.dumps(hits, indent=2) if hits else "No matching commits found."
 
     @mcp.tool(description="Find exact definition sites for a function, class, or heading name.")
-    def find_symbol(name: str, limit: int = 12) -> str:
+    def find_symbol(name: str, limit: int = 12, project: str | None = None) -> str:
         t0 = time.monotonic()
-        forwarded = _forward("find_symbol", {"name": name}, name, t0)
+        forwarded = _forward("find_symbol", {"name": name}, name, t0, project=project)
         if forwarded is not None:
             return forwarded
-        lib = _librarian_for(config, resolved_home)
+        lib = _librarian_for(config, resolved_home, project=project)
         if not lib:
             return "Librarian is disabled or no project is configured."
         hits = lib.find_symbol(name, limit=limit)
@@ -313,12 +343,12 @@ def build_mcp_server(
         return json.dumps(hits, indent=2) if hits else f"Symbol '{name}' not found."
 
     @mcp.tool(description="Return the symbol/heading outline of a file with line numbers.")
-    def file_outline(path: str) -> str:
+    def file_outline(path: str, project: str | None = None) -> str:
         t0 = time.monotonic()
-        forwarded = _forward("file_outline", {"path": path}, path, t0)
+        forwarded = _forward("file_outline", {"path": path}, path, t0, project=project)
         if forwarded is not None:
             return forwarded
-        lib = _librarian_for(config, resolved_home)
+        lib = _librarian_for(config, resolved_home, project=project)
         if not lib:
             return "Librarian is disabled or no project is configured."
         hits = lib.file_outline(path)
@@ -326,37 +356,46 @@ def build_mcp_server(
         return json.dumps(hits, indent=2) if hits else f"No outline entries for '{path}'."
 
     @mcp.tool(description="List files that most frequently change together with a given path in git history.")
-    def related_files(path: str, limit: int = 8) -> str:
+    def related_files(path: str, limit: int = 8, project: str | None = None) -> str:
         t0 = time.monotonic()
-        forwarded = _forward("related_files", {"path": path}, path, t0)
+        forwarded = _forward("related_files", {"path": path}, path, t0, project=project)
         if forwarded is not None:
             return forwarded
-        lib = _librarian_for(config, resolved_home)
+        lib = _librarian_for(config, resolved_home, project=project)
         if not lib:
             return "Librarian is disabled or no project is configured."
         hits = lib.related_files(path, limit=limit)
         _track("related_files", path, len(hits), t0)
         return json.dumps(hits, indent=2) if hits else f"No co-change history found for '{path}'."
 
-    @mcp.tool(description="Incrementally re-index the configured project repository or a named Librarian shelf (e.g. shelf='web-guidance').")
-    def refresh_index(shelf: str | None = None) -> str:
+    @mcp.tool(description="Incrementally re-index the active project (or project='<name>') or a named Librarian shelf (e.g. shelf='web-guidance').")
+    def refresh_index(shelf: str | None = None, project: str | None = None) -> str:
         t0 = time.monotonic()
-        lib = _librarian_for(config, resolved_home, shelf=shelf)
+        lib = _librarian_for(config, resolved_home, shelf=shelf, project=project)
         if not lib:
             return f"Librarian {'shelf ' + repr(shelf) if shelf else 'project'} is not configured or missing on disk."
         stats: dict[str, object] = dict(lib.refresh())
         # The built-in index is always refreshed (it is the fallback); the GPU Librarian too when in use.
-        gpu_answer = _forward("refresh_index", {}, shelf or "project", t0, shelf=shelf)
+        gpu_answer = _forward("refresh_index", {}, shelf or project or "project", t0, shelf=shelf, project=project)
         if gpu_answer is not None:
             stats["gpu_librarian"] = gpu_answer
-        _track("refresh_index", shelf or "project", int(stats["indexed"]), t0)  # type: ignore[call-overload]
+        _track("refresh_index", shelf or project or "project", int(stats["indexed"]), t0)  # type: ignore[call-overload]
         return json.dumps(stats, indent=2)
 
-    @mcp.tool(description="Show Librarian index status, configured project posture, and available reference shelves (e.g. web-guidance).")
+    @mcp.tool(description="Show Librarian index status for the active project, all registered projects (each isolated), and shared reference shelves.")
     def index_status() -> str:
         t0 = time.monotonic()
         lib = _librarian_for(config, resolved_home)
         proj_status = lib.status() if lib else {"indexed": False, "librarian_mode": config.tools.librarian_mode}
+        all_projects: dict[str, object] = {}
+        for pname, pcfg in config.projects.items():
+            plib = _librarian_for(config, resolved_home, project=pname)
+            all_projects[pname] = {
+                "active": pname == config.active_project,
+                "path": pcfg.path,
+                "db": str(config.librarian_db_path(pname, home=resolved_home) or ""),
+                **(plib.status() if plib else {"indexed": False}),
+            }
         shelves_status: dict[str, object] = {}
         for s_name, s_cfg in config.tools.shelves.items():
             s_lib = _librarian_for(config, resolved_home, shelf=s_name)
@@ -377,6 +416,8 @@ def build_mcp_server(
                 "otherwise": "built-in keyword search answers",
             }
         _track("index_status", "", 1, t0)
+        report["active_project"] = config.active_project
+        report["projects"] = all_projects
         return json.dumps(report, indent=2)
 
     @mcp.tool(description="Return measured light workflow metrics for the last N days (runs, retries, context fill, tool usage).")
@@ -694,10 +735,10 @@ def build_mcp_server(
                 indent=2,
             )
 
-    @mcp.tool(description="List OpenSpec handoff tickets waiting in the background Coordinator's inbox.")
+    @mcp.tool(description="List OpenSpec handoff tickets waiting in the active project's background Coordinator inbox.")
     def coordinator_inbox(status: str | None = None) -> str:
         t0 = time.monotonic()
-        tickets = list_coordinator_inbox(status=status, home=resolved_home)
+        tickets = list_coordinator_inbox(status=status, cfg=config, home=resolved_home)
         _track("coordinator_inbox", status or "all", len(tickets), t0)
         return json.dumps(tickets, indent=2)
 
@@ -736,7 +777,7 @@ def build_mcp_server(
                 else None
             )
             spec = MockupSpec(slug=slug, title=title, goal=goal, animation=anim)
-            paths = write_mockup_artifact(spec, home=resolved_home)
+            paths = write_mockup_artifact(spec, home=resolved_home, project_slug=config.project_slug())
             _track("design_create_mockup", slug, 1, t0)
             return json.dumps(
                 {
@@ -756,7 +797,7 @@ def build_mcp_server(
     )
     def design_read_feedback(slug: str) -> str:
         t0 = time.monotonic()
-        fb = read_mockup_feedback(slug, home=resolved_home)
+        fb = read_mockup_feedback(slug, home=resolved_home, project_slug=config.project_slug())
         _track("design_read_feedback", slug, 1 if fb.get("has_feedback") else 0, t0)
         return json.dumps(fb, indent=2)
 
@@ -779,6 +820,7 @@ def build_mcp_server(
             mvp_features=mvp_features,
             deferred_features=deferred_features,
             mockup_slugs=mockup_slugs,
+            project_slug=config.project_slug(),
             home=resolved_home,
         )
         _track("studio_save_blueprint", proj_name, len(mvp_features), t0)
@@ -901,6 +943,48 @@ def build_mcp_server(
         routing = decide_ci_routing(config, quota, home=resolved_home)
         _track("runners_ci_routing", routing.target, 1, t0)
         return json.dumps({"quota": quota.__dict__, "routing": routing.__dict__}, indent=2)
+
+    @mcp.tool(
+        description="List all registered Vanilla projects/repos (each has its own isolated Librarian SQLite database, lanes, Studio & inbox)."
+    )
+    def projects_list() -> str:
+        t0 = time.monotonic()
+        items = [
+            {
+                "name": p.name,
+                "active": p.name == config.active_project,
+                "path": p.path,
+                "project_type": p.project_type.value,
+                "stack": p.stack,
+                "lanes": [ln.name for ln in p.lanes],
+                "librarian_db": str(config.librarian_db_path(p.name, home=resolved_home) or ""),
+            }
+            for p in config.list_projects()
+        ]
+        _track("projects_list", "", len(items), t0)
+        return json.dumps({"active_project": config.active_project, "projects": items}, indent=2)
+
+    @mcp.tool(
+        description="Switch Vanilla's active project (switches isolated Librarian DB, lanes, Studio mockups, and Coordinator inbox)."
+    )
+    def projects_switch(name: str) -> str:
+        t0 = time.monotonic()
+        try:
+            switched = config.use_project(name)
+            save_config(config, home=resolved_home)
+            _track("projects_switch", switched.name, 1, t0)
+            return json.dumps(
+                {
+                    "active_project": switched.name,
+                    "path": switched.path,
+                    "librarian_db": str(config.librarian_db_path(switched.name, home=resolved_home) or ""),
+                    "lanes": [ln.name for ln in switched.lanes],
+                },
+                indent=2,
+            )
+        except KeyError as exc:
+            _track("projects_switch", name, 0, t0)
+            return f"projects_switch error: {exc}"
 
     @mcp.tool(description="Analyze recent light metrics and propose concrete workflow improvements.")
     def workflow_observe(days: int = 14) -> str:

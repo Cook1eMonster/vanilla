@@ -294,12 +294,14 @@ def run_lane(
             if external is not None:
                 external.call("refresh_index", {})
             try:
-                lib = BuiltinLibrarian(
-                    Path(cfg.project.path),
-                    resolved_home / "librarian" / f"{cfg.project.name}.sqlite",
-                    preset=cfg.behavior_preset(),
-                )
-                lib.refresh()
+                db = cfg.librarian_db_path(home=resolved_home)
+                if db is not None:
+                    lib = BuiltinLibrarian(
+                        Path(cfg.project.path),
+                        db,
+                        preset=cfg.behavior_preset(),
+                    )
+                    lib.refresh()
             except Exception:
                 pass
 

@@ -910,15 +910,17 @@ def build_onboarding_graph(
                 generated.append(wf)
 
         if cfg.tools.keeps_builtin_index and cfg.project and Path(cfg.project.path).is_dir():
-            lib = BuiltinLibrarian(
-                Path(cfg.project.path),
-                resolved_home / "librarian" / f"{cfg.project.name}.sqlite",
-                preset=cfg.behavior_preset(),
-            )
-            try:
-                lib.refresh()
-            except Exception:
-                pass
+            db = cfg.librarian_db_path(home=resolved_home)
+            if db is not None:
+                lib = BuiltinLibrarian(
+                    Path(cfg.project.path),
+                    db,
+                    preset=cfg.behavior_preset(),
+                )
+                try:
+                    lib.refresh()
+                except Exception:
+                    pass
             for s_name in cfg.tools.shelves:
                 s_path = cfg.tools.resolve_shelf_path(s_name)
                 if s_path:

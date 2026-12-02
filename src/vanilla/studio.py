@@ -27,8 +27,9 @@ from vanilla.skills_manager import render_active_skills_block, route_skills_for_
 from vanilla.tools.clock import clock_now
 
 
-def inbox_dir(home: Path | None = None) -> Path:
-    d = (home or vanilla_home()) / "coordinator-inbox"
+def inbox_dir(home: Path | None = None, *, project_slug: str | None = None) -> Path:
+    base = home or vanilla_home()
+    d = (base / "projects" / project_slug / "coordinator-inbox") if project_slug else (base / "coordinator-inbox")
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -96,9 +97,9 @@ def create_openspec_handoff(
         non_goals=non_goals,
     )
 
-    # Save OpenSpec artifacts under inbox staging (and optionally straight into repo's openspec/changes/)
+    # Save OpenSpec artifacts under per-project inbox staging (and optionally straight into repo's openspec/changes/)
     ts = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    ibx = inbox_dir(resolved_home)
+    ibx = inbox_dir(resolved_home, project_slug=cfg.project_slug())
     ticket_id = f"{ts}-{clean_slug}"
     attempt = 2
     while (ibx / f"{ticket_id}.json").exists():  # same name twice in one second: never overwrite a ticket
@@ -139,28 +140,53 @@ def create_openspec_handoff(
 
 
 def list_coordinator_inbox(
-    *, status: str | None = None, home: Path | None = None
+    *,
+    status: str | None = None,
+    project_slug: str | None = None,
+    cfg: VanillaConfig | None = None,
+    home: Path | None = None,
 ) -> list[dict[str, Any]]:
-    ibx = inbox_dir(home)
+    slug = project_slug or (cfg.project_slug() if cfg else None)
+    resolved_home = home or vanilla_home()
+    if slug:
+        dirs = [inbox_dir(resolved_home, project_slug=slug)]
+    else:
+        dirs = [inbox_dir(resolved_home)]
+        proj_root = resolved_home / "projects"
+        if proj_root.is_dir():
+            dirs.extend(sorted(proj_root.glob("*/coordinator-inbox")))
+
     tickets: list[dict[str, Any]] = []
-    for p in sorted(ibx.glob("*.json"), reverse=True):
-        try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-        except ValueError:
-            continue
-        if status and data.get("status") != status:
-            continue
-        tickets.append(data)
+    for ibx in dirs:
+        for p in sorted(ibx.glob("*.json"), reverse=True):
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+            except ValueError:
+                continue
+            if status and data.get("status") != status:
+                continue
+            tickets.append(data)
     return tickets
 
 
 def update_inbox_ticket(
-    ticket_id: str, status: str, *, home: Path | None = None
+    ticket_id: str,
+    status: str,
+    *,
+    project_slug: str | None = None,
+    cfg: VanillaConfig | None = None,
+    home: Path | None = None,
 ) -> dict[str, Any]:
     allowed = {"pending", "queued", "done", "dismissed"}
     if status not in allowed:
         raise ValueError(f"Invalid status '{status}'. Allowed: {', '.join(sorted(allowed))}")
-    p = inbox_dir(home) / f"{ticket_id}.json"
+    slug = project_slug or (cfg.project_slug() if cfg else None)
+    resolved_home = home or vanilla_home()
+    p = inbox_dir(resolved_home, project_slug=slug) / f"{ticket_id}.json"
+    if not p.exists() and not slug:
+        matches = list((resolved_home / "projects").glob(f"*/coordinator-inbox/{ticket_id}.json"))
+        if matches:
+            p = matches[0]
     if not p.exists():
         raise KeyError(f"Coordinator inbox ticket '{ticket_id}' not found.")
     data = json.loads(p.read_text(encoding="utf-8"))

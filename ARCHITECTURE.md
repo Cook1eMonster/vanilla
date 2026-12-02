@@ -62,10 +62,12 @@ src/vanilla/
 - `accounting.sqlite` — Monthly expenses, weekly subscription allowance readings, and GitHub Actions minute snapshots.
 - `improvements.sqlite` — Unified backlog of user improvement requests (`source=user`) and observer/self-audit proposals (`source=observer`).
 - `managed-librarian/` — The managed GPU Librarian: its checkout (`librarian-mcp/`), generated `repos.yaml`, index data, and `server.log`. Present only after `vanilla tools librarian install`.
-- `coordinator-inbox/` — OpenSpec hand-off tickets from Studio (`<id>.json` plus `<id>/proposal.md` and `tasks.md`). `drafts/` inside it holds notes drafted by the local note writer that the person has not agreed to yet; the Coordinator's inbox listing never shows them.
+- `coordinator-inbox/` — Global OpenSpec hand-off tickets & `drafts/` written by the local note writer (never shown in the Coordinator inbox until accepted).
+- `projects/<project>/coordinator-inbox/` — Strictly isolated per-project OpenSpec handoff tickets for the background Coordinator.
+- `projects/<project>/studio/` — Isolated per-project blueprints, interactive browser mockups, and Kanban boards.
 - `studio-session.json` — Which Claude Code session the open Studio window is, written only while the local note writer is switched on.
 - `system-snapshot.json` — Last weekly system check's hardware & software facts (model names and version numbers only; no hostname, user name or paths), plus the snapshot it was compared against.
-- `librarian/<project>.sqlite` — Incremental FTS5 + symbol + git-history index for the project.
+- `librarian/<project>.sqlite` — Strictly isolated per-project FTS5 + symbol + git-history index (books from different repos are never mingled).
 - `librarian/shelf-<name>.sqlite` — Isolated `mature`-posture reference shelves (e.g. 212-page `web-guidance`), queried on demand without bloating context.
 - `research/` — Dated concise research briefs saved by the Researcher.
 - `generated/` — Generated `CLAUDE.md`, `GEMINI.md`, MCP snippets, portable skills, queue templates, and starter `ci/ci.yml`.

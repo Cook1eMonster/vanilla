@@ -43,11 +43,16 @@ def save_project_blueprint(
     mvp_features: list[str],
     deferred_features: list[str] | None = None,
     mockup_slugs: list[str] | None = None,
+    project_slug: str | None = None,
     home: Path | None = None,
 ) -> dict[str, Any]:
     """Persist the reconciled Goal -> Functionalities -> Reasonable MVP -> Mockups blueprint."""
     resolved_home = home or vanilla_home()
-    studio_dir = resolved_home / "studio"
+    studio_dir = (
+        resolved_home / "projects" / project_slug / "studio"
+        if project_slug
+        else resolved_home / "studio"
+    )
     studio_dir.mkdir(parents=True, exist_ok=True)
     now = clock_now()
 
@@ -176,7 +181,7 @@ def run_factory_go(
     resolved_home = home or vanilla_home()
     mode = "autopilot" if autopilot else "supervised"
     extra = AUTOPILOT_POSTURE if autopilot else ""
-    pending_inbox = list_coordinator_inbox(status="pending", home=resolved_home)
+    pending_inbox = list_coordinator_inbox(status="pending", cfg=cfg, home=resolved_home)
 
     # Pre-flight secret leak guard: protect beginners/kids from pushing exposed keys or tracked `.env`
     if cfg.project and Path(cfg.project.path).is_dir():

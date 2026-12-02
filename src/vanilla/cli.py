@@ -27,9 +27,12 @@ from vanilla.config import (
     ExperienceLevel,
     LaneConfig,
     LibrarianProfile,
+    ProjectConfig,
+    ProjectType,
     SubscriptionEntry,
     VanillaConfig,
     load_config,
+    preset_for,
     save_config,
     vanilla_home,
 )
@@ -62,7 +65,7 @@ from vanilla.design_canvas import (
     start_html_file_server,
     write_mockup_artifact,
 )
-from vanilla.discovery import discover_environment, discover_hardware
+from vanilla.discovery import discover_environment, discover_hardware, inspect_repository
 from vanilla.factory_runner import run_factory_go, save_project_blueprint
 from vanilla.installer import build_install_plan, execute_install_plan, merge_mcp_into_settings
 from vanilla.lanes import check_lane_alerts, lane_status, run_lane
@@ -158,6 +161,7 @@ app = typer.Typer(
     help="Vanilla — Personal AI factory harness for Claude Code, Gemini CLI & Antigravity.",
     no_args_is_help=True,
 )
+projects_app = typer.Typer(help="Manage multiple GitHub repos/projects (isolated Librarian DB, lanes, Studio & inbox per project).")
 lanes_app = typer.Typer(help="Manage and run parallel build lanes (add, remove, list, run, watch).")
 coord_app = typer.Typer(help="Interactive Coordinator session & state management.")
 routine_app = typer.Typer(help="5-step weekly routine: Head Librarian -> Researcher -> Accountant -> CEO -> Site Check.")
@@ -175,6 +179,7 @@ runners_app = typer.Typer(help="Local Docker GitHub Actions runners: sizing, clo
 improve_app = typer.Typer(help="User improvement requests and autonomous observer proposals.")
 delivery_app = typer.Typer(help="Delivery ground rules: protect the main branch, limit what agents can push.")
 
+app.add_typer(projects_app, name="projects", rich_help_panel="Everyday Cockpit")
 app.add_typer(design_app, name="design", rich_help_panel="Design, Safety & Hardware")
 app.add_typer(safety_app, name="safety", rich_help_panel="Design, Safety & Hardware")
 app.add_typer(resources_app, name="resources", rich_help_panel="Design, Safety & Hardware")
@@ -214,7 +219,7 @@ def cmd_dash() -> None:
     anchor = Path(cfg.project.path) if (cfg.project and Path(cfg.project.path).is_dir()) else Path.cwd()
     snap = sample_system_resources(cfg.resource_guard, disk_path=anchor)
     throttle = evaluate_throttle(snap, cfg.resource_guard, base_workers=cfg.hardware.recommended_test_workers)
-    inbox_pending = len(list_coordinator_inbox(status="pending"))
+    inbox_pending = len(list_coordinator_inbox(status="pending", cfg=cfg))
 
     open_total = 0
     done_total = 0
@@ -236,12 +241,18 @@ def cmd_dash() -> None:
         else ("vanilla coordinator start" if inbox_pending > 0 else "vanilla home")
     )
 
+    total_projects = len(cfg.projects)
+    proj_badge = (
+        f"{cfg.project.name} ({cfg.project.project_type.value})"
+        + (f" [{total_projects} projects — `vanilla projects list`]" if total_projects > 1 else "")
+        if cfg.project
+        else "none"
+    )
     console.print(
         Panel(
             f"[bold]Owner:[/bold] {cfg.user.owner_name or 'You'} ([cyan]{cfg.user.experience_level.value}[/cyan] mode)  •  "
             f"[bold]AI:[/bold] {cfg.user.primary_agent.value} (failover={'ON' if cfg.user.auto_failover else 'OFF'})\n"
-            f"[bold]Project:[/bold] {cfg.project.name if cfg.project else 'none'} "
-            f"({cfg.project.project_type.value if cfg.project else '-'})  •  "
+            f"[bold]Project:[/bold] {proj_badge}  •  "
             f"[bold]Librarian:[/bold] {cfg.hardware.recommended_librarian_profile.value}\n"
             f"[bold]Work:[/bold] {open_total} queued lane task(s) | {done_total} shipped | {inbox_pending} Studio OpenSpec ticket(s)\n"
             f"[bold]PC Guard:[/bold] [{th_color}]{throttle.state.upper()}[/{th_color}] — "
@@ -518,6 +529,7 @@ def cmd_studio_blueprint(
         desired_features=desired or mvp,
         mvp_features=mvp or desired,
         mockup_slugs=mockup,
+        project_slug=cfg.project_slug(),
     )
     console.print(f"[green]Project blueprint saved:[/green] {res['markdown_path']}")
     console.print(
@@ -588,8 +600,9 @@ def cmd_design_mockup(
             console.print(f"[red]{exc}[/red]")
             raise typer.Exit(code=1) from exc
 
+    cfg = load_config()
     spec = MockupSpec(slug=slug, title=title, goal=goal, animation=anim)
-    paths = write_mockup_artifact(spec)
+    paths = write_mockup_artifact(spec, project_slug=cfg.project_slug())
     console.print(f"[green]Interactive mockup created:[/green] {paths['html']}")
     if anim:
         console.print(
@@ -620,8 +633,168 @@ def cmd_design_feedback(
     slug: str = typer.Argument(..., help="Mockup slug to inspect saved browser annotations for."),
 ) -> None:
     """Show the user's saved annotations, moved blocks, and reflection notes from a browser mockup."""
-    fb = read_mockup_feedback(slug)
+    cfg = load_config()
+    fb = read_mockup_feedback(slug, project_slug=cfg.project_slug())
     console.print_json(json.dumps(fb))
+
+
+# ------------------------------------------------------------------ projects (multi-repo)
+
+
+@projects_app.command("list")
+def cmd_projects_list() -> None:
+    """List all registered projects (each gets its own isolated Librarian DB, lanes, Studio & inbox)."""
+    cfg = load_config()
+    projects = cfg.list_projects()
+    if not projects:
+        console.print("[dim]No projects registered yet. Run `vanilla projects add <path>` or `vanilla onboard`.[/dim]")
+        return
+    table = Table(title="Vanilla Projects (Isolated Per-Repo Libraries & Workspaces)")
+    table.add_column("Active", justify="center")
+    table.add_column("Name", style="bold cyan")
+    table.add_column("Type")
+    table.add_column("Lanes", justify="right")
+    table.add_column("Librarian DB")
+    table.add_column("Path")
+    for p in projects:
+        is_act = p.name == cfg.active_project
+        db = cfg.librarian_db_path(p.name)
+        db_state = "[green]indexed[/green]" if (db and db.exists()) else "[dim]not indexed[/dim]"
+        table.add_row(
+            "[bold green]*[/bold green]" if is_act else "",
+            p.name,
+            p.project_type.value,
+            str(len(p.lanes)),
+            f"{db.name if db else '-'} ({db_state})",
+            p.path,
+        )
+    console.print(table)
+
+
+@projects_app.command("add")
+def cmd_projects_add(
+    path: Path = typer.Argument(..., help="Path to the project/Git repository folder."),
+    name: str | None = typer.Option(None, "--name", "-n", help="Project name (defaults to folder name)."),
+    project_type: ProjectType | None = typer.Option(None, "--type", "-t", help="Override detected project type."),
+    use: bool = typer.Option(True, "--use/--no-use", help="Switch active project to this one immediately."),
+    index: bool = typer.Option(True, "--index/--no-index", help="Build its isolated Librarian SQLite index now."),
+) -> None:
+    """Register another GitHub repo/project with its own isolated Librarian library, lanes, Studio & inbox."""
+    cfg = load_config()
+    resolved = path.expanduser().resolve()
+    if not resolved.is_dir():
+        console.print(f"[red]Project folder does not exist: {resolved}[/red]")
+        raise typer.Exit(code=1)
+
+    insp = inspect_repository(resolved)
+    proj_name = (name or resolved.name).strip()
+    ptype = project_type or insp.suggested_type
+    proj = ProjectConfig(
+        name=proj_name,
+        path=str(resolved),
+        remote=insp.remote,
+        default_branch=insp.current_branch or "main",
+        release_branch="main",
+        project_type=ptype,
+        stack=insp.stack,
+        coordinator_folder=str(resolved.parent / f"{resolved.name}-coordinator"),
+    )
+    default_lane = LaneConfig(
+        name="primary",
+        folder=str(resolved),
+        queue_file="docs/build-queue.md",
+        weight="primary",
+        agent=cfg.user.primary_agent,
+        test_workers=cfg.hardware.recommended_test_workers,
+    )
+    cfg.register_project(proj, lanes=[default_lane], activate=use)
+    save_config(cfg)
+    apply_generated_files(cfg)
+
+    indexed_msg = ""
+    if index and cfg.tools.librarian_mode == "builtin":
+        db = cfg.librarian_db_path(proj.name)
+        if db is not None:
+            lib = BuiltinLibrarian(resolved, db, preset=preset_for(proj.project_type))
+            stats = lib.refresh()
+            indexed_msg = f" | Librarian indexed {stats['indexed']} file(s) -> {db.name}"
+
+    console.print(
+        f"[green]Registered project '{proj.name}'[/green] ({proj.project_type.value}, stack={', '.join(proj.stack) or 'new'})"
+        f"{' [ACTIVE]' if use else ''}{indexed_msg}"
+    )
+
+
+@projects_app.command("use")
+def cmd_projects_use(
+    name: str = typer.Argument(..., help="Registered project name to switch to."),
+) -> None:
+    """Switch active project (loads its isolated Librarian DB, lanes, Studio mockups & Coordinator inbox)."""
+    cfg = load_config()
+    try:
+        switched = cfg.use_project(name)
+    except KeyError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    save_config(cfg)
+    apply_generated_files(cfg)
+    db = cfg.librarian_db_path(switched.name)
+    console.print(
+        f"[green]Active project -> '{switched.name}'[/green] ({switched.project_type.value}) @ {switched.path}\n"
+        f"  Isolated Librarian DB: {db}\n"
+        f"  Lanes ({len(switched.lanes)}): {', '.join(ln.name for ln in switched.lanes) or 'none'}"
+    )
+
+
+@projects_app.command("remove")
+def cmd_projects_remove(
+    name: str = typer.Argument(..., help="Registered project name to unregister."),
+    delete_index: bool = typer.Option(False, "--delete-index", help="Also delete its isolated Librarian SQLite file."),
+) -> None:
+    """Unregister a project from Vanilla (never deletes your source code folder)."""
+    cfg = load_config()
+    db_before = cfg.librarian_db_path(name)
+    try:
+        removed = cfg.remove_project(name)
+    except KeyError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    save_config(cfg)
+    if cfg.project:
+        apply_generated_files(cfg)
+    if delete_index and db_before and db_before.exists():
+        db_before.unlink(missing_ok=True)
+    console.print(
+        f"[green]Removed project '{removed.name}'[/green] (code folder left untouched: {removed.path}). "
+        f"Active project: {cfg.active_project or '(none)'}"
+    )
+
+
+@projects_app.command("info")
+def cmd_projects_info(
+    name: str | None = typer.Argument(None, help="Project name (defaults to active project)."),
+) -> None:
+    """Show isolated paths, Librarian DB, lanes, and metadata for a project."""
+    cfg = load_config()
+    proj = cfg.get_project(name)
+    if not proj:
+        console.print("[red]Project not found or no active project configured.[/red]")
+        raise typer.Exit(code=1)
+    db = cfg.librarian_db_path(proj.name)
+    sdir = cfg.project_state_dir(proj.name)
+    console.print(
+        Panel(
+            f"Name: [bold]{proj.name}[/bold]{' [ACTIVE]' if proj.name == cfg.active_project else ''}\n"
+            f"Path: {proj.path}\n"
+            f"Remote: {proj.remote or '(local only)'} | Branch: {proj.default_branch}\n"
+            f"Type: {proj.project_type.value} | Stack: {', '.join(proj.stack) or 'new'}\n"
+            f"Lanes: {', '.join(ln.name for ln in proj.lanes) or 'none'}\n"
+            f"Isolated Librarian DB: {db}\n"
+            f"Isolated Studio & Inbox Dir: {sdir}",
+            title="[bold cyan]Vanilla Project Info[/bold cyan]",
+            expand=False,
+        )
+    )
 
 
 @app.command("go", rich_help_panel="Everyday Cockpit")
@@ -1897,12 +2070,13 @@ def cmd_coord_start(
 def cmd_coord_inbox(
     status: str | None = typer.Option(None, "--status", help="Filter: pending | queued | done | dismissed"),
 ) -> None:
-    """List structured OpenSpec handoffs waiting from Vanilla Studio."""
-    tickets = list_coordinator_inbox(status=status)
+    """List structured OpenSpec handoffs waiting from Vanilla Studio for the active project."""
+    cfg = load_config()
+    tickets = list_coordinator_inbox(status=status, cfg=cfg)
     if not tickets:
         console.print("[dim]Coordinator inbox is empty.[/dim]")
         return
-    table = Table(title="Coordinator OpenSpec Inbox (from Studio)")
+    table = Table(title=f"Coordinator OpenSpec Inbox ({cfg.active_project or 'default'})")
     table.add_column("Ticket ID", style="bold cyan")
     table.add_column("Status")
     table.add_column("Title")
@@ -1918,8 +2092,9 @@ def cmd_coord_mark(
     status: str = typer.Argument(..., help="New status: pending | queued | done | dismissed"),
 ) -> None:
     """Update the status of an OpenSpec handoff ticket in Coordinator's inbox."""
+    cfg = load_config()
     try:
-        updated = update_inbox_ticket(ticket_id, status)
+        updated = update_inbox_ticket(ticket_id, status, cfg=cfg)
     except Exception as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
@@ -2224,6 +2399,7 @@ def cmd_tools_librarian(
 @tools_app.command("refresh")
 def cmd_tools_refresh(
     shelf: str | None = typer.Option(None, "--shelf", help="Refresh a named Librarian shelf (e.g. web-guidance) instead of the project."),
+    project: str | None = typer.Option(None, "--project", "-p", help="Refresh a specific registered project instead of the active one."),
 ) -> None:
     """Incrementally refresh the built-in Librarian index (project or reference shelf)."""
     cfg = load_config()
@@ -2235,13 +2411,15 @@ def cmd_tools_refresh(
         lib = BuiltinLibrarian(shelf_path, vanilla_home() / "librarian" / f"shelf-{shelf}.sqlite", is_shelf=True)
         console.print_json(json.dumps(lib.refresh()))
         return
-    if not cfg.project:
-        console.print("[red]No project configured. Run `vanilla onboard` first.[/red]")
+    target = cfg.get_project(project)
+    db = cfg.librarian_db_path(project)
+    if not target or not db:
+        console.print("[red]No project configured. Run `vanilla onboard` or `vanilla projects add` first.[/red]")
         raise typer.Exit(code=1)
     lib = BuiltinLibrarian(
-        Path(cfg.project.path),
-        vanilla_home() / "librarian" / f"{cfg.project.name}.sqlite",
-        preset=cfg.behavior_preset(),
+        Path(target.path),
+        db,
+        preset=preset_for(target.project_type),
     )
     stats = lib.refresh()
     console.print_json(json.dumps(stats))
@@ -2252,6 +2430,7 @@ def cmd_tools_search(
     query: str = typer.Argument(..., help="Search query."),
     docs: bool = typer.Option(False, "--docs", help="Search docs/specs instead of code."),
     shelf: str | None = typer.Option(None, "--shelf", help="Query an isolated Librarian reference shelf (e.g. web-guidance)."),
+    project: str | None = typer.Option(None, "--project", "-p", help="Query a specific registered project's isolated library."),
 ) -> None:
     """Search the indexed repository or an isolated Librarian reference shelf."""
     cfg = load_config()
@@ -2264,13 +2443,15 @@ def cmd_tools_search(
         hits = lib.search_files(query, kinds=("doc", "spec"), exclude_tests=False)
         console.print_json(json.dumps(hits))
         return
-    if not cfg.project:
+    target = cfg.get_project(project)
+    db = cfg.librarian_db_path(project)
+    if not target or not db:
         console.print("[red]No project configured.[/red]")
         raise typer.Exit(code=1)
     lib = BuiltinLibrarian(
-        Path(cfg.project.path),
-        vanilla_home() / "librarian" / f"{cfg.project.name}.sqlite",
-        preset=cfg.behavior_preset(),
+        Path(target.path),
+        db,
+        preset=preset_for(target.project_type),
     )
     hits = (
         lib.search_files(query, kinds=("doc", "spec"), exclude_tests=False)

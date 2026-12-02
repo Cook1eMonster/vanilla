@@ -132,8 +132,15 @@ class MockupSpec:
     inspiration_sites: list[dict[str, str]] = field(default_factory=list)
 
 
-def studio_mockups_dir(home: Path | None = None) -> Path:
-    d = (home or vanilla_home()) / "studio" / "mockups"
+def studio_mockups_dir(
+    home: Path | None = None, *, project_slug: str | None = None
+) -> Path:
+    base = home or vanilla_home()
+    d = (
+        base / "projects" / project_slug / "studio" / "mockups"
+        if project_slug
+        else base / "studio" / "mockups"
+    )
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -385,12 +392,12 @@ renderBlocks();
 
 
 def write_mockup_artifact(
-    spec: MockupSpec, *, home: Path | None = None
+    spec: MockupSpec, *, home: Path | None = None, project_slug: str | None = None
 ) -> dict[str, str]:
-    """Write the interactive mockup HTML + JSON spec into `~/.vanilla/studio/mockups/<slug>/`."""
+    """Write the interactive mockup HTML + JSON spec into the project's isolated Studio mockups folder."""
     slug = re.sub(r"[^a-z0-9-]+", "-", spec.slug.lower()).strip("-") or "mockup"
     spec.slug = slug
-    out_dir = studio_mockups_dir(home) / slug
+    out_dir = studio_mockups_dir(home, project_slug=project_slug) / slug
     out_dir.mkdir(parents=True, exist_ok=True)
     html_path = out_dir / "index.html"
     spec_path = out_dir / "spec.json"
@@ -456,10 +463,12 @@ def start_canvas_server(
     return server, url, thread
 
 
-def read_mockup_feedback(slug: str, *, home: Path | None = None) -> dict[str, Any]:
+def read_mockup_feedback(
+    slug: str, *, home: Path | None = None, project_slug: str | None = None
+) -> dict[str, Any]:
     """Read saved user feedback (blocks, numbered pins, notes, sketch) for a mockup slug."""
     clean_slug = re.sub(r"[^a-z0-9-]+", "-", slug.lower()).strip("-") or "mockup"
-    mdir = studio_mockups_dir(home) / clean_slug
+    mdir = studio_mockups_dir(home, project_slug=project_slug) / clean_slug
     fb_file = mdir / "feedback.json"
     if not fb_file.exists():
         return {
@@ -514,7 +523,8 @@ def render_kanban_board_html(cfg: VanillaConfig, *, home: Path | None = None) ->
     from vanilla.studio import list_coordinator_inbox
 
     resolved_home = home or vanilla_home()
-    inbox = list_coordinator_inbox(home=resolved_home)
+    pslug = cfg.project_slug()
+    inbox = list_coordinator_inbox(project_slug=pslug, home=resolved_home)
     backlog_cards = [
         f'<div class="card"><strong>{html.escape(t["title"])}</strong><div class="meta">OpenSpec: {html.escape(t["slug"])} ({len(t.get("tasks") or [])} tasks)</div></div>'
         for t in inbox
@@ -553,7 +563,11 @@ def render_kanban_board_html(cfg: VanillaConfig, *, home: Path | None = None) ->
   <div class="col"><h2>Shipped / Done ({done_total})</h2><div class="card"><strong>{done_total} completed queue item(s)</strong><div class="meta">Each passed Code Simplification → Code Review → CI.</div></div></div>
 </div></body></html>
 """
-    out = resolved_home / "studio" / "kanban.html"
+    out = (
+        resolved_home / "projects" / pslug / "studio" / "kanban.html"
+        if pslug
+        else resolved_home / "studio" / "kanban.html"
+    )
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page, encoding="utf-8")
     return out

@@ -6,6 +6,7 @@
 
 Vanilla wraps your AI coding agents (`claude`, `gemini`, and Antigravity) around **four pillars + a bounded CEO**:
 
+- **Multi-Project Workspaces (`vanilla projects`) with Strict Per-Repo Isolation** — work on multiple GitHub repos from one Vanilla install (`vanilla projects add|list|use|info|remove`). Every project gets its own separate Librarian SQLite database (`~/.vanilla/librarian/<project>.sqlite` — zero mingling of books across repos!), its own lanes, its own Studio mockups/blueprints/Kanban, and its own Coordinator inbox (`~/.vanilla/projects/<project>/`), while sharing your hardware profile, credentials, Accountant budget, and shared reference shelves (`web-guidance`).
 - **Four Pillars + CEO**
   - **The Librarian** — local zero-GPU SQLite FTS5 + symbol outline + git co-change search, plus isolated reference shelves (like the 212-page `modern-web-guidance` stored on `shelf="web-guidance"` so it never bloats context).
   - **The Researcher** — employed whenever you ask, when an agent is unsure, or when external evidence better aligns with your goals. Plans a search strategy first, searches Google by default + authoritative public portals (GitHub/Stack Overflow/YouTube for software, PubMed/arXiv for science & medicine, primary portals for law/finance/engineering), eyeballs results, retries if weak without going too far (bounded 1–3 rounds), and returns a concise cited brief.
@@ -124,6 +125,14 @@ Vanilla uses a compiled LangGraph `StateGraph` with SQLite checkpointing (`~/.va
 ## Core Commands
 
 ```bash
+# Everyday Cockpit & Multi-Project Switching
+vanilla dash
+vanilla projects list
+vanilla projects add /path/to/another-repo
+vanilla projects use another-repo
+vanilla projects info
+vanilla projects remove another-repo
+
 # Studio Home Page, Visual Design Canvas, Kanban Board & One-Command `vanilla go`
 vanilla home [--topic "..."] [--resume] [--agent claude|gemini]
 vanilla design inspire [dashboard|mobile|animation]

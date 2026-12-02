@@ -83,9 +83,9 @@ def log_path(home: Path | None = None) -> Path:
     return managed_root(home) / "server.log"
 
 
-def collection_name(cfg: VanillaConfig) -> str:
-    """The name this project is indexed under on the managed server (letters, digits and dashes)."""
-    raw = cfg.project.name if cfg.project else "project"
+def collection_name(cfg: VanillaConfig, project_name: str | None = None) -> str:
+    """The name a project is indexed under on the managed server (letters, digits and dashes)."""
+    raw = project_name or (cfg.project.name if cfg.project else "project")
     slug = re.sub(r"[^a-z0-9]+", "-", raw.lower()).strip("-")
     return slug or "project"
 
@@ -150,17 +150,18 @@ def render_repos_yaml(cfg: VanillaConfig, home: Path | None = None) -> str:
     address = _server_address(cfg) or ("127.0.0.1", 8765)
     repos: dict[str, dict[str, object]] = {}
 
-    if cfg.project:
-        project_path = Path(cfg.project.path).expanduser()
+    all_projects = cfg.list_projects() or ([cfg.project] if cfg.project else [])
+    for proj in all_projects:
+        project_path = Path(proj.path).expanduser()
         entry: dict[str, object] = {"stage": "auto", "skip": list(DEFAULT_SKIP), "kinds": dict(DEFAULT_KINDS)}
         if (project_path / ".git").exists():
             entry["remote"] = project_path.as_posix()
-            entry["default_branch"] = cfg.project.default_branch
+            entry["default_branch"] = proj.default_branch
             entry["fetch_pr_text"] = False
         else:
             entry["folder"] = project_path.as_posix()
             entry["kinds"] = {**DEFAULT_KINDS, "app": ["**"]}  # in a plain folder, code is code and not "doc"
-        repos[collection_name(cfg)] = entry
+        repos[collection_name(cfg, proj.name)] = entry
 
     for shelf_name in cfg.tools.shelves:
         shelf_path = cfg.tools.resolve_shelf_path(shelf_name)

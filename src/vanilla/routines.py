@@ -212,12 +212,14 @@ def run_head_librarian(
     if cfg.project and Path(cfg.project.path).is_dir():
         proj_path = Path(cfg.project.path)
         if cfg.tools.keeps_builtin_index:
-            lib = BuiltinLibrarian(
-                proj_path,
-                resolved_home / "librarian" / f"{cfg.project.name}.sqlite",
-                preset=cfg.behavior_preset(),
-            )
-            lib.refresh()
+            db = cfg.librarian_db_path(home=resolved_home)
+            if db is not None:
+                lib = BuiltinLibrarian(
+                    proj_path,
+                    db,
+                    preset=cfg.behavior_preset(),
+                )
+                lib.refresh()
         health_md = deterministic_health_check(proj_path)
 
     health_file = rep_dir / "health.md"

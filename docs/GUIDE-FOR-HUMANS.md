@@ -40,7 +40,9 @@ Or during `vanilla onboard`, type **`? what is sentry`** at any prompt.
    ```
    From now on, **double-click the Vanilla shortcut** to start. It tells you when a newer Vanilla is available (type `update` to get it), starts Docker for you, and opens your cockpit.
 
-2. **Design & Build Your App (From Idea to Live Build in One Flow):**
+2. **Design & Build Your App (One or Many Projects):**
+   - **Check your cockpit anytime:** `vanilla dash` shows your active project, AI, PC auto-throttle, and next command on one screen.
+   - **Juggle multiple projects cleanly:** `vanilla projects add /path/to/second-app` and `vanilla projects use second-app`. Every repo keeps its own separate Librarian library, lanes, mockups, and Coordinator inbox — nothing ever mixes between projects!
    - **Explore & Design in Vanilla Studio (`vanilla home`):** Decide your main goal, list desired features, and agree on a reasonable MVP (`vanilla studio blueprint`).
    - **Get UI inspiration without tab overload:** `vanilla design inspire dashboard` shows **at most 3 curated sites** (Dribbble + 2 topic-matched picks).
    - **Visual mockups & animations in your browser (not just terminal text):** Drop numbered images (`01.png`, `02.png`, `03.png`...) in a folder, describe the motion you want, and run `vanilla design mockup ... --serve`. Click the link in your terminal to open a **Figma-style canvas** where you can move/resize blocks, sketch, drop numbered comment pins, preview your animation, and click **"Save Feedback for Agent"** whenever you're ready.

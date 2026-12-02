@@ -7,12 +7,13 @@ multiple installations completely isolated.
 from __future__ import annotations
 
 import os
+import re
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 DEFAULT_CORE_INSTRUCTION = (
     "Be very concise, be brutally honest, if you don't know an answer just say so."
@@ -254,6 +255,12 @@ class ProjectConfig(BaseModel):
     )
     coordinator_folder: str = ""
     coordinator_state_branch: str = "coordinator-state"
+    lanes: list[LaneConfig] = Field(default_factory=list)
+
+
+def slugify_project_name(name: str) -> str:
+    """Filesystem-safe slug for per-project Librarian SQLite & Studio isolation."""
+    return re.sub(r"[^a-z0-9._-]+", "-", (name or "project").strip().lower()).strip("-") or "project"
 
 
 class WeeklyRoutineConfig(BaseModel):
@@ -534,6 +541,8 @@ class VanillaConfig(BaseModel):
     user: UserProfile = Field(default_factory=UserProfile)
     environment: EnvironmentProfile = Field(default_factory=EnvironmentProfile)
     hardware: HardwareProfile = Field(default_factory=HardwareProfile)
+    active_project: str = ""
+    projects: dict[str, ProjectConfig] = Field(default_factory=dict)
     project: ProjectConfig | None = None
     lanes: list[LaneConfig] = Field(default_factory=list)
     weekly_routine: WeeklyRoutineConfig = Field(default_factory=WeeklyRoutineConfig)
@@ -547,6 +556,126 @@ class VanillaConfig(BaseModel):
     managed_librarian: ManagedLibrarianConfig = Field(default_factory=ManagedLibrarianConfig)
     studio_writer: StudioWriterConfig = Field(default_factory=StudioWriterConfig)
 
+    @model_validator(mode="after")
+    def _sync_projects_registry(self) -> VanillaConfig:
+        """Keep `project`/`lanes` and multi-project `projects`/`active_project` strictly synchronized."""
+        if self.project is not None:
+            if not self.project.lanes and self.lanes:
+                self.project.lanes = list(self.lanes)
+            if self.project.name not in self.projects:
+                self.projects[self.project.name] = self.project
+            if not self.active_project:
+                self.active_project = self.project.name
+
+        if self.active_project and self.active_project in self.projects:
+            active = self.projects[self.active_project]
+            self.project = active
+            if self.lanes and not active.lanes:
+                active.lanes = list(self.lanes)
+            else:
+                self.lanes = list(active.lanes)
+        elif self.projects:
+            first_name = next(iter(self.projects))
+            self.active_project = first_name
+            self.project = self.projects[first_name]
+            self.lanes = list(self.project.lanes)
+        return self
+
+    def _commit_active_lanes(self) -> None:
+        if self.active_project and self.active_project in self.projects:
+            self.projects[self.active_project].lanes = list(self.lanes)
+        if self.project is not None:
+            self.project.lanes = list(self.lanes)
+
+    def get_project(self, name: str | None = None) -> ProjectConfig | None:
+        if not name:
+            return self.project
+        if name in self.projects:
+            return self.projects[name]
+        # Allow case-insensitive or slug lookup
+        target_slug = slugify_project_name(name)
+        for p in self.projects.values():
+            if p.name.lower() == name.lower() or slugify_project_name(p.name) == target_slug:
+                return p
+        return None
+
+    def list_projects(self) -> list[ProjectConfig]:
+        return list(self.projects.values())
+
+    def register_project(
+        self,
+        proj: ProjectConfig,
+        *,
+        lanes: list[LaneConfig] | None = None,
+        activate: bool = True,
+    ) -> ProjectConfig:
+        """Register a new project (or update existing by name) with its own isolated lanes & Librarian DB."""
+        self._commit_active_lanes()
+        if lanes is not None:
+            proj.lanes = list(lanes)
+        self.projects[proj.name] = proj
+        if activate or not self.active_project:
+            self.active_project = proj.name
+            self.project = proj
+            self.lanes = list(proj.lanes)
+        return proj
+
+    def use_project(self, name: str) -> ProjectConfig:
+        """Switch active project, preserving the previous project's lanes and loading the target's."""
+        target = self.get_project(name)
+        if not target:
+            known = ", ".join(self.projects.keys()) or "(none)"
+            raise KeyError(f"Project '{name}' not found. Registered projects: {known}")
+        self._commit_active_lanes()
+        self.active_project = target.name
+        self.project = target
+        self.lanes = list(target.lanes)
+        return target
+
+    def remove_project(self, name: str) -> ProjectConfig:
+        """Unregister a project (never deletes the user's code folder on disk)."""
+        target = self.get_project(name)
+        if not target:
+            raise KeyError(f"Project '{name}' not found.")
+        self._commit_active_lanes()
+        removed = self.projects.pop(target.name)
+        if self.active_project == removed.name:
+            if self.projects:
+                nxt = next(iter(self.projects.values()))
+                self.active_project = nxt.name
+                self.project = nxt
+                self.lanes = list(nxt.lanes)
+            else:
+                self.active_project = ""
+                self.project = None
+                self.lanes = []
+        return removed
+
+    def project_slug(self, name: str | None = None) -> str | None:
+        proj = self.get_project(name)
+        return slugify_project_name(proj.name) if proj else None
+
+    def librarian_db_path(
+        self, project_name: str | None = None, *, home: Path | None = None
+    ) -> Path | None:
+        """Return the isolated SQLite library path (`~/.vanilla/librarian/<slug>.sqlite`) for a project."""
+        slug = self.project_slug(project_name)
+        if not slug:
+            return None
+        return (home or vanilla_home()) / "librarian" / f"{slug}.sqlite"
+
+    def project_state_dir(
+        self, project_name: str | None = None, *, home: Path | None = None
+    ) -> Path:
+        """Return isolated per-project state dir (`~/.vanilla/projects/<slug>/`) when a project is active."""
+        resolved_home = home or vanilla_home()
+        slug = self.project_slug(project_name)
+        if not slug:
+            return resolved_home
+        d = resolved_home / "projects" / slug
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
     def get_lane(self, name: str) -> LaneConfig | None:
         for lane in self.lanes:
             if lane.name == name:
@@ -557,11 +686,14 @@ class VanillaConfig(BaseModel):
         if any(existing.name == lane.name for existing in self.lanes):
             raise ValueError(f"Lane '{lane.name}' already exists.")
         self.lanes.append(lane)
+        self._commit_active_lanes()
 
     def remove_lane(self, name: str) -> LaneConfig:
         for idx, lane in enumerate(self.lanes):
             if lane.name == name:
-                return self.lanes.pop(idx)
+                removed = self.lanes.pop(idx)
+                self._commit_active_lanes()
+                return removed
         raise KeyError(f"Lane '{name}' does not exist.")
 
     def effective_agent(self, override: AgentName | None = None) -> AgentName:
@@ -633,6 +765,7 @@ def load_config(home: Path | None = None) -> VanillaConfig:
 
 
 def save_config(cfg: VanillaConfig, home: Path | None = None) -> Path:
+    cfg._commit_active_lanes()
     path = config_path(home)
     path.parent.mkdir(parents=True, exist_ok=True)
     data = cfg.model_dump(mode="json")
